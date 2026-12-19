@@ -8,7 +8,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use ganbate_engine::json::{self, Value};
+use ganbate_physics::character::CharacterSettings;
+use ganbate_runtime::character::LocomotionConfig;
+use ganbate_runtime::foliage::FoliageRule;
+use ganbate_runtime::input::Action;
 use ganbate_runtime::math::CameraFrame;
+use ganbate_runtime::streaming::StreamingConfig;
+use ganbate_runtime::terrain::{SculptBrush, TerrainField};
 use ganbate_runtime::{DEFAULT_FIXED_DT, StageRuntime, snapshot};
 
 thread_local! {
@@ -302,4 +308,155 @@ pub extern "C" fn ganbate_stage_advance(dt_s: f32, include_entities: u32) -> u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ganbate_stage_result(out: *mut u8, cap: usize) -> u32 {
     OUTCOME.with(|cell| unsafe { crate::give(cell.borrow().as_bytes(), out, cap) })
+}
+
+/// # Safety
+/// `id` must address `id_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_spawn_player(
+    id: *const u8,
+    id_len: usize,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> u32 {
+    let id_raw = unsafe { bytes(id, id_len) };
+    keep_json((|| {
+        let id = utf8_str(id_raw, "player id")?;
+        STAGE.with(|cell| {
+            cell.borrow_mut().spawn_player(
+                id,
+                [x, y, z],
+                CharacterSettings::default(),
+                LocomotionConfig::default(),
+            );
+        });
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "ok".to_string(),
+            Value::Bool(true),
+        )])))
+    })())
+}
+
+/// # Safety
+/// `action` must address `action_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_set_action(
+    action: *const u8,
+    action_len: usize,
+    pressed: u32,
+) -> u32 {
+    let raw = unsafe { bytes(action, action_len) };
+    keep_json((|| {
+        let name = utf8_str(raw, "action")?;
+        let act = Action::parse(name).ok_or_else(|| format!("unknown action '{name}'"))?;
+        STAGE.with(|cell| cell.borrow_mut().set_action(act, pressed != 0));
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "ok".to_string(),
+            Value::Bool(true),
+        )])))
+    })())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_set_analog_move(x: f32, z: f32) -> u32 {
+    STAGE.with(|cell| cell.borrow_mut().set_analog_move(x, z));
+    keep_ok(Value::Object(BTreeMap::from([(
+        "ok".to_string(),
+        Value::Bool(true),
+    )])))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_add_look_delta(yaw_rad: f32, pitch_rad: f32) -> u32 {
+    STAGE.with(|cell| cell.borrow_mut().add_look_delta(yaw_rad, pitch_rad));
+    keep_ok(Value::Object(BTreeMap::from([(
+        "ok".to_string(),
+        Value::Bool(true),
+    )])))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_init_open_world_island(
+    columns: u32,
+    rows: u32,
+    cell_size_m: f32,
+    seed: u32,
+) -> u32 {
+    keep_json((|| {
+        let terrain = TerrainField::generate_coastal_island(
+            columns.clamp(8, 257),
+            rows.clamp(8, 257),
+            cell_size_m.clamp(0.5, 64.0),
+            u64::from(seed),
+        )?;
+        let rules = vec![
+            FoliageRule::coastal_cherry_tree(),
+            FoliageRule::meadow_grass_tuft(),
+            FoliageRule::coastal_boulder(),
+            FoliageRule::highland_lantern_stone(),
+        ];
+        let tel = STAGE.with(|cell| {
+            cell.borrow_mut().attach_open_world_terrain(
+                terrain,
+                rules,
+                StreamingConfig::default(),
+                u64::from(seed),
+            )
+        })?;
+        json::to_compact(&Value::Object(BTreeMap::from([
+            (
+                "active_full_cells".to_string(),
+                Value::Number(tel.active_full_cells as f64),
+            ),
+            (
+                "hlod_proxy_cells".to_string(),
+                Value::Number(tel.hlod_proxy_cells as f64),
+            ),
+            (
+                "resident_bytes".to_string(),
+                Value::Number(tel.resident_bytes as f64),
+            ),
+            (
+                "resident_foliage".to_string(),
+                Value::Number(tel.resident_foliage as f64),
+            ),
+        ])))
+    })())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_sculpt_terrain(
+    brush_code: u32,
+    cx: f32,
+    cz: f32,
+    radius_m: f32,
+    strength: f32,
+    target_y: f32,
+) -> u32 {
+    keep_json((|| {
+        let brush = match brush_code {
+            0 => SculptBrush::Raise,
+            1 => SculptBrush::Lower,
+            2 => SculptBrush::Smooth,
+            _ => SculptBrush::Flatten { target_y },
+        };
+        let new_h = STAGE.with(|cell| {
+            let mut rt = cell.borrow_mut();
+            let t = rt
+                .terrain_mut()
+                .ok_or_else(|| "no open-world terrain attached".to_string())?;
+            t.sculpt_brush(brush, cx, cz, radius_m, strength);
+            Ok::<f32, String>(t.height_at(cx, cz))
+        })?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "height".to_string(),
+            Value::Number(f64::from(new_h)),
+        )])))
+    })())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_terrain_height(x: f32, z: f32) -> f32 {
+    STAGE.with(|cell| cell.borrow().terrain().map_or(0.0, |t| t.height_at(x, z)))
 }

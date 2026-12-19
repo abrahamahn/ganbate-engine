@@ -277,4 +277,23 @@ export interface GanbateWasmExports {
   ganbate_stage_step_fixed?(steps: number, includeEntities: number): number;
   ganbate_stage_advance?(dtS: number, includeEntities: number): number;
   ganbate_stage_result?(out: number, cap: number): number;
+  ganbate_stage_spawn_player?(idPtr: number, idLen: number, x: number, y: number, z: number): number;
+  ganbate_stage_set_action?(actionPtr: number, actionLen: number, pressed: number): number;
+  ganbate_stage_set_analog_move?(x: number, z: number): number;
+  ganbate_stage_add_look_delta?(yawRad: number, pitchRad: number): number;
+  ganbate_stage_init_open_world_island?(
+    columns: number,
+    rows: number,
+    cellSizeM: number,
+    seed: number,
+  ): number;
+  ganbate_stage_sculpt_terrain?(
+    brushCode: number,
+    cx: number,
+    cz: number,
+    radiusM: number,
+    strength: number,
+    targetY: number,
+  ): number;
+  ganbate_stage_terrain_height?(x: number, z: number): number;
 }

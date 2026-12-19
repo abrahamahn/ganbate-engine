@@ -238,3 +238,49 @@ test('ganbate-runtime WASM matches Native x86_64 64-bit state_hash bit-for-bit a
     stage.dispose();
   }
 });
+
+test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::Heightfield with cell streaming & terrain sculpting', async (t) => {
+  if (!existsSync(WASM_PATH)) {
+    t.skip(`compiled ganbate_web.wasm not found at ${WASM_PATH}`);
+    return;
+  }
+
+  const wasmBytes = readFileSync(WASM_PATH);
+  const stage = await createStageRuntime({ wasm: wasmBytes });
+  try {
+    const init = stage.initOpenWorldIsland(65, 65, 4.0, 2026);
+    assert.equal(init.active_full_cells, 9);
+    assert.ok(init.hlod_proxy_cells > 0);
+    assert.ok(init.resident_foliage > 20);
+
+    const plateauY = stage.terrainHeight(0, 0);
+    assert.ok(Math.abs(plateauY - 2.0) < 0.05, `expected y=2.0 courtyard plateau, got ${plateauY}`);
+
+    // Sculpt a hillside ridge live in WASM and verify height update.
+    const beforeH = stage.terrainHeight(32, -24);
+    const afterH = stage.sculptTerrain('raise', 32, -24, 12, 4.5);
+    assert.ok(afterH > beforeH + 3.5);
+
+    // Spawn playable character on heightfield, settle, then sprint & jump.
+    stage.spawnPlayer('player', [0, 2.35, 0]);
+    const settled = stage.stepFixed(48, false);
+    assert.equal(settled.character?.grounded, true);
+    assert.equal(settled.character?.anim_state, 'idle');
+
+    stage.setAction('move_forward', true);
+    stage.setAction('sprint', true);
+    stage.stepFixed(64, false);
+    const running = stage.stepFixed(48, false);
+    assert.ok((running.character?.horizontal_speed ?? 0) > 5.8);
+    assert.equal(running.character?.anim_state, 'run');
+    assert.ok((running.character?.feet[2] ?? 0) < -2.0);
+    assert.equal(running.streaming?.active_full_cells, 9);
+
+    stage.setAction('jump', true);
+    const jumping = stage.stepFixed(20, false);
+    assert.equal(jumping.character?.grounded, false);
+    assert.equal(jumping.character?.anim_state, 'airborne');
+  } finally {
+    stage.dispose();
+  }
+});

@@ -765,6 +765,38 @@ export interface GanbateStageEntitySnapshot {
   readonly world_matrix: readonly number[];
 }
 
+export interface GanbateCharacterSnapshot {
+  readonly position: readonly [number, number, number];
+  readonly feet: readonly [number, number, number];
+  readonly velocity: readonly [number, number, number];
+  readonly facing_yaw_rad: number;
+  readonly horizontal_speed: number;
+  readonly grounded: boolean;
+  readonly sprinting: boolean;
+  readonly crouching: boolean;
+  readonly stepped_up: boolean;
+  readonly anim_state?: 'idle' | 'walk' | 'run' | 'crouch' | 'airborne';
+  readonly gaze_yaw_deg?: number;
+  readonly gaze_pitch_deg?: number;
+  readonly anim_clips?: readonly {
+    readonly clip: string;
+    readonly weight: number;
+    readonly time_s: number;
+  }[];
+}
+
+export interface GanbateStreamTelemetry {
+  readonly center_cell: readonly [number, number] | null;
+  readonly active_full_cells: number;
+  readonly hlod_proxy_cells: number;
+  readonly loaded_this_tick: number;
+  readonly evicted_this_tick: number;
+  readonly resident_bytes: number;
+  readonly peak_resident_bytes: number;
+  readonly resident_foliage: number;
+  readonly origin_rebases: number;
+}
+
 export interface GanbateStageTickReport {
   readonly steps: number;
   readonly total_steps: number;
@@ -801,6 +833,8 @@ export interface GanbateStageTickReport {
       readonly voice_handle: number | null;
     }[];
   };
+  readonly character?: GanbateCharacterSnapshot;
+  readonly streaming?: GanbateStreamTelemetry;
   readonly entities?: readonly GanbateStageEntitySnapshot[];
 }
 
@@ -841,5 +875,29 @@ export interface GanbateStageRuntime {
   ): void;
   stepFixed(steps: number, includeEntities?: boolean): GanbateStageTickReport;
   advance(dtS: number, includeEntities?: boolean): GanbateStageTickReport;
+  spawnPlayer(entityId: string, spawnFeet: readonly [number, number, number]): void;
+  setAction(action: string, pressed: boolean): void;
+  setAnalogMove(x: number, z: number): void;
+  addLookDelta(yawRad: number, pitchRad: number): void;
+  initOpenWorldIsland(
+    columns?: number,
+    rows?: number,
+    cellSizeM?: number,
+    seed?: number,
+  ): {
+    readonly active_full_cells: number;
+    readonly hlod_proxy_cells: number;
+    readonly resident_bytes: number;
+    readonly resident_foliage: number;
+  };
+  sculptTerrain(
+    brush: 'raise' | 'lower' | 'smooth' | 'flatten',
+    cx: number,
+    cz: number,
+    radiusM: number,
+    strength: number,
+    targetY?: number,
+  ): number;
+  terrainHeight(x: number, z: number): number;
   dispose(): void;
 }

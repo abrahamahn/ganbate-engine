@@ -7,9 +7,12 @@ use ganbate_core::json::{self, Value};
 
 use crate::StageTickReport;
 use crate::anchor::ProjectedAnchor;
+use crate::animgraph::AnimGraphOutput;
+use crate::character::CharacterSnapshot;
 use crate::fx::{DispatchedAudioCue, DispatchedVfxBurst};
 use crate::math::{CameraFrame, Mat4, Vec3};
 use crate::stage::StageEntity;
+use crate::streaming::StreamTelemetry;
 
 fn num(v: f32) -> Value {
     let n = if v.is_finite() { f64::from(v) } else { 0.0 };
@@ -97,6 +100,82 @@ fn entity_val(ent: &StageEntity) -> Value {
     ])
 }
 
+fn character_val(ch: &CharacterSnapshot, anim: Option<&AnimGraphOutput>) -> Value {
+    let mut map = BTreeMap::new();
+    map.insert("position".into(), vec3_val(ch.position));
+    map.insert("feet".into(), vec3_val(ch.feet_position));
+    map.insert("velocity".into(), vec3_val(ch.velocity));
+    map.insert("facing_yaw_rad".into(), num(ch.facing_yaw_rad));
+    map.insert("horizontal_speed".into(), num(ch.horizontal_speed));
+    map.insert("grounded".into(), Value::Bool(ch.grounded));
+    map.insert("sprinting".into(), Value::Bool(ch.sprinting));
+    map.insert("crouching".into(), Value::Bool(ch.crouching));
+    map.insert("stepped_up".into(), Value::Bool(ch.stepped_up));
+    if let Some(a) = anim {
+        map.insert("anim_state".into(), Value::String(a.state.as_str().into()));
+        map.insert("gaze_yaw_deg".into(), num(a.gaze_yaw_deg));
+        map.insert("gaze_pitch_deg".into(), num(a.gaze_pitch_deg));
+        map.insert(
+            "anim_clips".into(),
+            Value::Array(
+                a.clips
+                    .iter()
+                    .map(|c| {
+                        obj([
+                            ("clip", Value::String(c.clip.clone())),
+                            ("weight", num(c.weight)),
+                            ("time_s", num(c.time_s)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    Value::Object(map)
+}
+
+fn stream_val(st: &StreamTelemetry) -> Value {
+    obj([
+        (
+            "center_cell",
+            st.center_cell
+                .map(|c| {
+                    Value::Array(vec![
+                        Value::Number(f64::from(c.cx)),
+                        Value::Number(f64::from(c.cz)),
+                    ])
+                })
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "active_full_cells",
+            Value::Number(st.active_full_cells as f64),
+        ),
+        (
+            "hlod_proxy_cells",
+            Value::Number(st.hlod_proxy_cells as f64),
+        ),
+        (
+            "loaded_this_tick",
+            Value::Number(st.loaded_this_tick as f64),
+        ),
+        (
+            "evicted_this_tick",
+            Value::Number(st.evicted_this_tick as f64),
+        ),
+        ("resident_bytes", Value::Number(st.resident_bytes as f64)),
+        (
+            "peak_resident_bytes",
+            Value::Number(st.peak_resident_bytes as f64),
+        ),
+        (
+            "resident_foliage",
+            Value::Number(st.resident_foliage as f64),
+        ),
+        ("origin_rebases", Value::Number(st.origin_rebases as f64)),
+    ])
+}
+
 /// Encodes a [`StageTickReport`] (plus optional entity list) into a canonical `ganbate-core` JSON
 /// value.
 pub fn report_to_json(report: &StageTickReport, entities: Option<&[&StageEntity]>) -> Value {
@@ -176,6 +255,15 @@ pub fn report_to_json(report: &StageTickReport, entities: Option<&[&StageEntity]
             ),
         ]),
     );
+    if let Some(ch) = &report.character {
+        map.insert(
+            "character".into(),
+            character_val(ch, report.anim_graph.as_ref()),
+        );
+    }
+    if let Some(st) = &report.streaming {
+        map.insert("streaming".into(), stream_val(st));
+    }
     if let Some(list) = entities {
         map.insert(
             "entities".into(),

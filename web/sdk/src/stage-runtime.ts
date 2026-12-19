@@ -30,6 +30,13 @@ export function stageCalls(
     | 'ganbate_stage_step_fixed'
     | 'ganbate_stage_advance'
     | 'ganbate_stage_result'
+    | 'ganbate_stage_spawn_player'
+    | 'ganbate_stage_set_action'
+    | 'ganbate_stage_set_analog_move'
+    | 'ganbate_stage_add_look_delta'
+    | 'ganbate_stage_init_open_world_island'
+    | 'ganbate_stage_sculpt_terrain'
+    | 'ganbate_stage_terrain_height'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -152,6 +159,46 @@ export function stageCalls(
     advance(dtS, includeEntities = false) {
       const fn = reqExport(x.ganbate_stage_advance, 'ganbate_stage_advance');
       return readJson<GanbateStageTickReport>(fn(dtS, includeEntities ? 1 : 0), 'stage.advance');
+    },
+    spawnPlayer(entityId, spawnFeet) {
+      const fn = reqExport(x.ganbate_stage_spawn_player, 'ganbate_stage_spawn_player');
+      const idB = encoder.encode(entityId);
+      const [idP] = scratch.place(idB);
+      readJson(fn(idP, idB.byteLength, spawnFeet[0], spawnFeet[1], spawnFeet[2]), 'stage.spawnPlayer');
+    },
+    setAction(action, pressed) {
+      const fn = reqExport(x.ganbate_stage_set_action, 'ganbate_stage_set_action');
+      const actB = encoder.encode(action);
+      const [actP] = scratch.place(actB);
+      readJson(fn(actP, actB.byteLength, pressed ? 1 : 0), 'stage.setAction');
+    },
+    setAnalogMove(mx, mz) {
+      const fn = reqExport(x.ganbate_stage_set_analog_move, 'ganbate_stage_set_analog_move');
+      readJson(fn(mx, mz), 'stage.setAnalogMove');
+    },
+    addLookDelta(yawRad, pitchRad) {
+      const fn = reqExport(x.ganbate_stage_add_look_delta, 'ganbate_stage_add_look_delta');
+      readJson(fn(yawRad, pitchRad), 'stage.addLookDelta');
+    },
+    initOpenWorldIsland(columns = 65, rows = 65, cellSizeM = 4.0, seed = 2026) {
+      const fn = reqExport(
+        x.ganbate_stage_init_open_world_island,
+        'ganbate_stage_init_open_world_island',
+      );
+      return readJson(fn(columns, rows, cellSizeM, seed), 'stage.initOpenWorldIsland');
+    },
+    sculptTerrain(brush, cx, cz, radiusM, strength, targetY = 0) {
+      const fn = reqExport(x.ganbate_stage_sculpt_terrain, 'ganbate_stage_sculpt_terrain');
+      const code = brush === 'raise' ? 0 : brush === 'lower' ? 1 : brush === 'smooth' ? 2 : 3;
+      const res = readJson<{ readonly height: number }>(
+        fn(code, cx, cz, radiusM, strength, targetY),
+        'stage.sculptTerrain',
+      );
+      return res.height;
+    },
+    terrainHeight(tx, tz) {
+      const fn = reqExport(x.ganbate_stage_terrain_height, 'ganbate_stage_terrain_height');
+      return fn(tx, tz);
     },
     dispose() {
       scratch.free();

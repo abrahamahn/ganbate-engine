@@ -15,25 +15,43 @@
 //!   HUD overlays.
 
 pub mod anchor;
+pub mod animgraph;
+pub mod camera;
+pub mod character;
+pub mod foliage;
 pub mod fx;
+pub mod game_stage;
+pub mod input;
 pub mod math;
 pub mod playback;
 pub mod snapshot;
 pub mod stage;
+pub mod streaming;
+pub mod terrain;
+pub mod ui;
 
 use std::collections::BTreeMap;
 
 use ganbate_audio::SoundBank;
 use ganbate_core::json::Value;
+use ganbate_physics::character::CharacterSettings;
 use ganbate_physics::scene::{MAX_STEPS_PER_CALL, ScenePhysics};
+use ganbate_physics::{PhysicsWorld, Settings as PhysicsSettings};
 use ganbate_seq::{EvaluatedSkeletalLayer, Sequence};
 use ganbate_vfx::{VfxAsset, VfxStats};
 
 use crate::anchor::{AnchorRegistry, ProjectedAnchor};
+use crate::animgraph::{AnimGraphConfig, AnimGraphOutput, AnimGraphRuntime};
+use crate::camera::SpringArmCamera;
+use crate::character::{CharacterSnapshot, LocomotionConfig, PlayerController};
+use crate::foliage::FoliageRule;
 use crate::fx::{DispatchedAudioCue, DispatchedVfxBurst, FxRuntime, WorldParticle};
+use crate::input::{Action, InputAccumulator, InputState};
 use crate::math::{CameraFrame, StateHasher, Vec3};
 use crate::playback::SequencePlayer;
 use crate::stage::{LocalTransform, PrefabLibrary, StageEntity, StageWorld};
+use crate::streaming::{StreamTelemetry, StreamingConfig, WorldPartitionStreamer};
+use crate::terrain::TerrainField;
 
 /// Default fixed simulation step (`160 Hz` = `6.25 ms`), matching Ganbate's deterministic physics.
 pub const DEFAULT_FIXED_DT: f32 = 1.0 / 160.0;
@@ -57,6 +75,9 @@ pub struct StageTickReport {
     pub active_audio_voices: usize,
     pub audio_peak_db: f32,
     pub fired_audio: Vec<DispatchedAudioCue>,
+    pub character: Option<CharacterSnapshot>,
+    pub anim_graph: Option<AnimGraphOutput>,
+    pub streaming: Option<StreamTelemetry>,
 }
 
 /// Unified pure-Rust game & simulation runtime shared across native desktop/mobile and WebAssembly.
@@ -74,6 +95,17 @@ pub struct StageRuntime {
     /// Mapping from `ScenePhysics` body index -> live `StageWorld` entity ID.
     physics_bindings: BTreeMap<usize, String>,
     last_skeletal: Vec<EvaluatedSkeletalLayer>,
+    input: InputAccumulator,
+    player: Option<PlayerController>,
+    anim_graph: AnimGraphRuntime,
+    spring_arm: Option<SpringArmCamera>,
+    last_character: Option<CharacterSnapshot>,
+    last_anim_output: Option<AnimGraphOutput>,
+    terrain: Option<TerrainField>,
+    foliage_rules: Vec<FoliageRule>,
+    streamer: Option<WorldPartitionStreamer>,
+    world_seed: u64,
+    last_stream: Option<StreamTelemetry>,
 }
 
 impl Default for StageRuntime {
@@ -102,6 +134,17 @@ impl StageRuntime {
             physics: None,
             physics_bindings: BTreeMap::new(),
             last_skeletal: Vec::new(),
+            input: InputAccumulator::new(),
+            player: None,
+            anim_graph: AnimGraphRuntime::default(),
+            spring_arm: None,
+            last_character: None,
+            last_anim_output: None,
+            terrain: None,
+            foliage_rules: Vec::new(),
+            streamer: None,
+            world_seed: 1337,
+            last_stream: None,
         }
     }
 
@@ -320,6 +363,116 @@ impl StageRuntime {
         self.physics.as_ref()
     }
 
+    pub fn physics_mut(&mut self) -> Option<&mut ScenePhysics> {
+        self.physics.as_mut()
+    }
+
+    /// Spawns and binds a playable third-person/first-person [`PlayerController`] + [`SpringArmCamera`].
+    pub fn spawn_player(
+        &mut self,
+        entity_id: impl Into<String>,
+        spawn_feet: Vec3,
+        settings: CharacterSettings,
+        locomotion: LocomotionConfig,
+    ) {
+        let id = entity_id.into();
+        let ctrl = PlayerController::new(id.clone(), spawn_feet, settings, locomotion);
+        let tr = ctrl.entity_transform();
+        if self.stage.entity(&id).is_none() {
+            self.stage
+                .upsert_entity(id.clone(), "Player", None, tr, BTreeMap::new());
+        } else {
+            self.stage.set_local_transform(&id, tr);
+        }
+        self.last_character = Some(ctrl.snapshot());
+        self.player = Some(ctrl);
+        if self.spring_arm.is_none() {
+            self.spring_arm = Some(SpringArmCamera::default());
+        }
+        self.stage.recompute_world_matrices();
+    }
+
+    pub fn set_anim_graph(&mut self, config: AnimGraphConfig) {
+        self.anim_graph = AnimGraphRuntime::new(config);
+    }
+
+    pub fn anim_graph_mut(&mut self) -> &mut AnimGraphRuntime {
+        &mut self.anim_graph
+    }
+
+    pub fn spring_arm_mut(&mut self) -> Option<&mut SpringArmCamera> {
+        self.spring_arm.as_mut()
+    }
+
+    pub fn set_spring_arm(&mut self, arm: Option<SpringArmCamera>) {
+        self.spring_arm = arm;
+    }
+
+    pub fn set_action(&mut self, action: Action, pressed: bool) {
+        self.input.set_action(action, pressed);
+    }
+
+    pub fn set_analog_move(&mut self, x: f32, z: f32) {
+        self.input.set_analog_move(x, z);
+    }
+
+    pub fn add_look_delta(&mut self, yaw_rad: f32, pitch_rad: f32) {
+        self.input.add_look_delta(yaw_rad, pitch_rad);
+    }
+
+    pub fn input_mut(&mut self) -> &mut InputAccumulator {
+        &mut self.input
+    }
+
+    pub fn player(&self) -> Option<&PlayerController> {
+        self.player.as_ref()
+    }
+
+    /// Attaches an editable open-world [`TerrainField`], biome foliage scattering rules, and a
+    /// [`WorldPartitionStreamer`], automatically installing the terrain's `Shape::Heightfield`
+    /// collider into `ganbate-physics`.
+    pub fn attach_open_world_terrain(
+        &mut self,
+        terrain: TerrainField,
+        foliage_rules: Vec<FoliageRule>,
+        streaming: StreamingConfig,
+        seed: u64,
+    ) -> Result<StreamTelemetry, String> {
+        if self.physics.is_none() {
+            self.physics = Some(ScenePhysics {
+                world: PhysicsWorld::new(PhysicsSettings::default()),
+                bodies: Vec::new(),
+            });
+        }
+        if let Some(phys) = &mut self.physics {
+            terrain.attach_to_physics(&mut phys.world)?;
+        }
+        let mut streamer = WorldPartitionStreamer::new(streaming);
+        let focus = self
+            .last_character
+            .map(|c| streamer.origin.local_to_world(c.feet_position))
+            .unwrap_or([0.0, 0.0, 0.0]);
+        let tel = streamer.update(focus, &terrain, &foliage_rules, seed);
+        self.terrain = Some(terrain);
+        self.foliage_rules = foliage_rules;
+        self.streamer = Some(streamer);
+        self.world_seed = seed;
+        self.last_stream = Some(tel);
+        Ok(tel)
+    }
+
+    pub fn terrain(&self) -> Option<&TerrainField> {
+        self.terrain.as_ref()
+    }
+
+    pub fn terrain_mut(&mut self) -> Option<&mut TerrainField> {
+        self.terrain.as_mut()
+    }
+
+    pub fn streamer(&self) -> Option<&WorldPartitionStreamer> {
+        self.streamer.as_ref()
+    }
+
     /// Collects all active world-space particles for renderer submission.
     pub fn world_particles(&self) -> Vec<WorldParticle> {
         self.fx.collect_world_particles()
@@ -369,6 +522,9 @@ impl StageRuntime {
             active_audio_voices: self.fx.active_voice_count(),
             audio_peak_db: self.fx.last_audio_peak_db(),
             fired_audio,
+            character: self.last_character,
+            anim_graph: self.last_anim_output.clone(),
+            streaming: self.last_stream,
         }
     }
 
@@ -401,12 +557,14 @@ impl StageRuntime {
 
         // 1. Evaluate active sequences (camera, transform curves, skeletal layers, discrete cues).
         let eval = self.sequences.advance(dt);
+        let mut sequence_drove_camera = false;
         self.last_skeletal.clear();
         for (_seq_id, frame) in eval.frames {
             if let Some(cam) = frame.camera {
                 self.camera.eye = cam.eye;
                 self.camera.target = cam.target;
                 self.camera.fov_y_deg = cam.fov;
+                sequence_drove_camera = true;
             }
             for tr in frame.transforms {
                 self.stage.set_local_transform(
@@ -432,6 +590,43 @@ impl StageRuntime {
                     self.stage.set_world_matrix_override(ent_id, Some(mat));
                 }
             }
+        }
+
+        // 2b. Step playable character controller, animation graph & spring-arm collision camera.
+        let input_tick: InputState = self.input.sample_tick();
+        if let Some(arm) = &mut self.spring_arm {
+            arm.apply_look_delta(input_tick.look_yaw_delta, input_tick.look_pitch_delta);
+        }
+        let cam_yaw = self.spring_arm.as_ref().map_or(0.0, |a| a.yaw_rad);
+        let terrain_ref = self.terrain.as_ref();
+        if let Some(player) = &mut self.player {
+            let phys_world = self.physics.as_mut().map(|p| &mut p.world);
+            let snap = player.step(dt, input_tick, cam_yaw, phys_world, |x, z| {
+                terrain_ref.map_or(0.0, |t| t.height_at(x, z))
+            });
+            let tr = player.entity_transform();
+            let ent_id = player.entity_id.clone();
+            self.stage.set_local_transform(&ent_id, tr);
+            let anim_out = self.anim_graph.step(dt, &snap);
+            if !sequence_drove_camera && let Some(arm) = &mut self.spring_arm {
+                let phys_ref = self.physics.as_ref().map(|p| &p.world);
+                self.camera = arm.step(dt, snap.feet_position, phys_ref, |x, z| {
+                    terrain_ref.map_or(0.0, |t| t.height_at(x, z))
+                });
+            }
+            self.last_character = Some(snap);
+            self.last_anim_output = Some(anim_out);
+        }
+
+        // 2c. Update open-world streaming cells & floating-origin tracking around the active focus.
+        if let (Some(streamer), Some(terrain)) = (&mut self.streamer, &self.terrain) {
+            let local_focus = self
+                .last_character
+                .map(|c| c.feet_position)
+                .unwrap_or(self.camera.eye);
+            let world_focus = streamer.origin.local_to_world(local_focus);
+            self.last_stream =
+                Some(streamer.update(world_focus, terrain, &self.foliage_rules, self.world_seed));
         }
 
         // 3. Recompute world hierarchy before spawning VFX / spatial audio at world positions.
@@ -508,6 +703,13 @@ impl StageRuntime {
             h.write_u64(ph);
         } else {
             h.write_bool(false);
+        }
+        if let Some(ch) = &self.last_character {
+            h.write_bool(true);
+            h.write_vec3(ch.position);
+            h.write_vec3(ch.velocity);
+            h.write_f32_quantized(ch.facing_yaw_rad);
+            h.write_bool(ch.grounded);
         }
         h.finish()
     }
@@ -769,5 +971,380 @@ mod tests {
         // Despawn root removes both parent and derived child cleanly.
         assert_eq!(rt.despawn("beacon_b"), 2);
         assert!(rt.stage().is_empty());
+    }
+
+    #[test]
+    fn player_controller_animgraph_springs_and_spring_arm_camera_work_with_physics() {
+        use crate::animgraph::{LocomotionState, SpringChain};
+        use ganbate_physics::{
+            BodyDesc, BodyKind, ColliderDesc, PhysicsWorld, Settings, Shape, Vec3 as PhysVec3,
+        };
+
+        let mut phys = PhysicsWorld::new(Settings::default());
+        // Static floor slab (`y = 0` top surface)
+        let floor = phys
+            .create_body(&BodyDesc {
+                kind: BodyKind::Static,
+                position: PhysVec3::new(0.0, -0.5, 0.0),
+                ..BodyDesc::default()
+            })
+            .expect("floor");
+        phys.add_collider(
+            floor,
+            &ColliderDesc::new(Shape::Box {
+                half_extents: PhysVec3::new(40.0, 0.5, 40.0),
+            }),
+        )
+        .expect("floor collider");
+        // Occluding stone pillar directly behind the spawn point to verify SpringArm pullback
+        let wall = phys
+            .create_body(&BodyDesc {
+                kind: BodyKind::Static,
+                position: PhysVec3::new(0.0, 2.0, 2.5),
+                ..BodyDesc::default()
+            })
+            .expect("wall");
+        phys.add_collider(
+            wall,
+            &ColliderDesc::new(Shape::Box {
+                half_extents: PhysVec3::new(3.0, 2.5, 0.4),
+            }),
+        )
+        .expect("wall collider");
+        // Low step (`0.22 m` tall) ahead of the player to verify step-up climbing
+        let step = phys
+            .create_body(&BodyDesc {
+                kind: BodyKind::Static,
+                position: PhysVec3::new(0.0, 0.11, -2.5),
+                ..BodyDesc::default()
+            })
+            .expect("step");
+        phys.add_collider(
+            step,
+            &ColliderDesc::new(Shape::Box {
+                half_extents: PhysVec3::new(2.0, 0.11, 1.0),
+            }),
+        )
+        .expect("step collider");
+
+        let mut rt = StageRuntime::new(DEFAULT_FIXED_DT);
+        rt.attach_physics(
+            ScenePhysics {
+                world: phys,
+                bodies: Vec::new(),
+            },
+            BTreeMap::new(),
+        );
+        rt.spawn_player(
+            "player",
+            [0.0, 0.05, 0.0],
+            CharacterSettings::default(),
+            LocomotionConfig::default(),
+        );
+        rt.anim_graph_mut().look_target = Some([4.0, 1.8, -5.0]);
+        rt.anim_graph_mut().add_spring_chain(SpringChain::new(
+            "scarf",
+            [0.0, 1.55, 0.0],
+            3,
+            0.18,
+            22.0,
+            0.12,
+        ));
+
+        // 1. Settle onto floor -> Idle + spring-arm camera pulled in by pillar at z=2.5.
+        let idle_rep = rt.step_fixed(32);
+        let ch_idle = idle_rep.character.expect("character snapshot");
+        assert!(ch_idle.grounded, "player should land on static floor");
+        assert_eq!(
+            idle_rep.anim_graph.as_ref().expect("anim").state,
+            LocomotionState::Idle
+        );
+        assert!(
+            idle_rep.camera.eye[2] < 2.2,
+            "spring-arm camera must pull in ahead of wall at z=2.1 (got z={})",
+            idle_rep.camera.eye[2]
+        );
+
+        // 2. Sprint forward (`-Z`) up onto the 0.22 m step -> Run state + spring chain trailing.
+        rt.set_action(Action::MoveForward, true);
+        rt.set_action(Action::Sprint, true);
+        let _ = rt.step_fixed(64);
+        let run_rep = rt.step_fixed(48);
+        let ch_run = run_rep.character.expect("run snapshot");
+        assert!(
+            ch_run.feet_position[2] < -1.8,
+            "player should travel forward"
+        );
+        assert!(ch_run.horizontal_speed > 5.8, "sprinting speed reached");
+        assert_eq!(
+            run_rep.anim_graph.as_ref().expect("anim").state,
+            LocomotionState::Run
+        );
+        let spring_tip = run_rep.anim_graph.as_ref().expect("anim").spring_tips[0].1;
+        assert!(
+            spring_tip[2] > ch_run.feet_position[2],
+            "scarf spring tip should trail behind sprinting player"
+        );
+
+        // 3. Jump -> Airborne state and positive vertical gain.
+        rt.set_action(Action::Jump, true);
+        let jump_rep = rt.step_fixed(20);
+        let ch_jump = jump_rep.character.expect("jump snapshot");
+        assert!(!ch_jump.grounded, "player should be airborne after jump");
+        assert!(ch_jump.feet_position[1] > 0.35);
+        assert_eq!(
+            jump_rep.anim_graph.as_ref().expect("anim").state,
+            LocomotionState::Airborne
+        );
+    }
+
+    #[test]
+    fn open_world_terrain_sculpting_physics_heightfield_and_foliage_lod_culling() {
+        use crate::foliage::{
+            FoliageRule, cull_foliage_lods, evaluate_wind_sway, scatter_foliage_cell,
+        };
+        use crate::terrain::{SPLAT_STONE, SculptBrush, TerrainField};
+        use ganbate_jobs::cull::{Frustum, Plane};
+
+        let mut terrain =
+            TerrainField::generate_coastal_island(65, 65, 4.0, 2026).expect("coastal island");
+        // Central courtyard plateau sits cleanly at y = 2.0 m with stone splat weight.
+        let center_h = terrain.height_at(0.0, 0.0);
+        assert!((center_h - 2.0).abs() < 0.05, "courtyard height={center_h}");
+        assert!(terrain.splat_at(0.0, 0.0)[SPLAT_STONE] > 0.5);
+
+        // Studio sculpting brush raises a hillside mound and updates normals/splats.
+        let before = terrain.height_at(48.0, -32.0);
+        terrain.sculpt_brush(SculptBrush::Raise, 48.0, -32.0, 14.0, 6.0);
+        assert!(terrain.height_at(48.0, -32.0) > before + 5.0);
+
+        // LOD 4 HLOD patch has drastically fewer triangles than LOD 1 full patch.
+        let full_patch = terrain.build_mesh_patch(-64.0, -64.0, 64.0, 64.0, 1);
+        let hlod_patch = terrain.build_mesh_patch(-64.0, -64.0, 64.0, 64.0, 4);
+        assert!(hlod_patch.indices.len() * 10 < full_patch.indices.len());
+
+        // Rule-based biome foliage scattering & SIMD frustum/LOD culling.
+        let rules = vec![
+            FoliageRule::coastal_cherry_tree(),
+            FoliageRule::meadow_grass_tuft(),
+            FoliageRule::coastal_boulder(),
+        ];
+        let scattered = scatter_foliage_cell(&terrain, -96.0, -96.0, 96.0, 96.0, &rules, 77);
+        assert!(scattered.len() > 20, "expected biome foliage instances");
+        let sway = evaluate_wind_sway(&scattered[0], 1.0, 1.25);
+        assert!(sway[0].is_finite() && sway[1].is_finite());
+
+        // Wide open frustum enclosing the island around origin.
+        let frustum = Frustum {
+            planes: [
+                Plane::from_unnormalized(1.0, 0.0, 0.0, 200.0),
+                Plane::from_unnormalized(-1.0, 0.0, 0.0, 200.0),
+                Plane::from_unnormalized(0.0, 1.0, 0.0, 200.0),
+                Plane::from_unnormalized(0.0, -1.0, 0.0, 200.0),
+                Plane::from_unnormalized(0.0, 0.0, -1.0, 200.0),
+                Plane::from_unnormalized(0.0, 0.0, 1.0, 200.0),
+            ],
+        };
+        let cull = cull_foliage_lods(&scattered, &rules, [0.0, 4.0, 0.0], &frustum);
+        assert_eq!(cull.total_instances, scattered.len());
+        assert!(cull.lod0_visible + cull.lod1_visible + cull.impostor_visible > 0);
+
+        // Attach terrain directly to StageRuntime (installs Shape::Heightfield into PhysicsWorld)
+        // and walk the playable character across the live heightfield collider!
+        let mut rt = StageRuntime::new(DEFAULT_FIXED_DT);
+        let tel = rt
+            .attach_open_world_terrain(terrain, rules, StreamingConfig::default(), 2026)
+            .expect("attach open-world terrain");
+        assert_eq!(tel.active_full_cells, 9);
+        assert!(tel.hlod_proxy_cells > 0);
+
+        rt.spawn_player(
+            "player",
+            [0.0, 2.35, 0.0],
+            CharacterSettings::default(),
+            LocomotionConfig::default(),
+        );
+        let settled = rt.step_fixed(48);
+        let ch = settled.character.expect("player on heightfield");
+        assert!(
+            ch.grounded,
+            "character should land cleanly on Shape::Heightfield"
+        );
+        assert!(
+            (ch.feet_position[1] - 2.0).abs() < 0.15,
+            "feet should rest on y=2.0 plateau (got {})",
+            ch.feet_position[1]
+        );
+    }
+
+    #[test]
+    fn open_world_cell_streaming_hlod_and_floating_origin_bounded_soak() {
+        use crate::foliage::FoliageRule;
+        use crate::streaming::{FloatingOrigin, StreamingConfig, WorldPartitionStreamer};
+        use crate::terrain::TerrainField;
+
+        let terrain = TerrainField::generate_coastal_island(65, 65, 8.0, 99).expect("terrain");
+        let rules = vec![
+            FoliageRule::coastal_cherry_tree(),
+            FoliageRule::meadow_grass_tuft(),
+        ];
+        let cfg = StreamingConfig {
+            cell_size_m: 128.0,
+            active_radius_cells: 1,
+            hlod_radius_cells: 2,
+            max_resident_bytes: 8 * 1024 * 1024,
+            hlod_terrain_stride: 4,
+        };
+        let mut streamer = WorldPartitionStreamer::new(cfg);
+        let mut origin = FloatingOrigin::new(256.0);
+        let mut local_x = 0.0f32;
+
+        let mut initial_bytes = 0usize;
+        // Simulate continuous 1,600 m roam across 13 streaming cells in 32 m increments.
+        for step in 0..50 {
+            local_x += 32.0;
+            if let Some(shift) = origin.maybe_rebase([local_x, 0.0, 0.0], 128.0) {
+                local_x -= shift[0];
+            }
+            let world = origin.local_to_world([local_x, 2.0, 0.0]);
+            let expected_world_x = (step as f64 + 1.0) * 32.0;
+            assert!(
+                (world[0] - expected_world_x).abs() < 1e-3,
+                "f64 world coordinate preserved across floating-origin rebase"
+            );
+
+            let tel = streamer.update(world, &terrain, &rules, 99);
+            if step == 0 {
+                initial_bytes = tel.resident_bytes;
+            }
+            assert_eq!(tel.active_full_cells, 9);
+            assert_eq!(tel.hlod_proxy_cells, 16);
+            assert!(tel.resident_bytes <= cfg.max_resident_bytes);
+        }
+
+        assert!(
+            origin.rebase_count >= 5,
+            "expected >=5 floating-origin rebases over 1.6 km"
+        );
+        let final_tel = streamer.last_telemetry();
+        // Memory stays flat/bounded regardless of total travel distance!
+        assert!(
+            final_tel.resident_bytes <= initial_bytes.saturating_mul(2).max(512 * 1024),
+            "resident memory must remain flat over 1.6 km travel (init={}, final={})",
+            initial_bytes,
+            final_tel.resident_bytes
+        );
+    }
+
+    #[test]
+    fn retained_ui_layout_hit_testing_multilingual_text_and_game_plugin_work() {
+        use crate::game_stage::{GameCommand, GamePlugin, HostedGame};
+        use crate::ui::{
+            A11yRole, FlexAxis, UiKind, UiNode, UiStyle, layout_ui, measure_text_width_px,
+        };
+
+        struct DummyPlugin {
+            pings: u32,
+        }
+        impl GamePlugin for DummyPlugin {
+            fn plugin_id(&self) -> &'static str {
+                "dummy_stage"
+            }
+            fn on_mount(&mut self, rt: &mut StageRuntime) -> Result<(), String> {
+                rt.stage_mut().upsert_entity(
+                    "beacon",
+                    "Beacon",
+                    None,
+                    LocalTransform {
+                        translation: [0.0, 1.5, 0.0],
+                        ..LocalTransform::default()
+                    },
+                    BTreeMap::new(),
+                );
+                rt.register_anchor("beacon_pin", "beacon", [0.0, 0.5, 0.0]);
+                Ok(())
+            }
+            fn on_command(
+                &mut self,
+                _rt: &mut StageRuntime,
+                cmd: &GameCommand,
+            ) -> Result<(), String> {
+                if cmd.kind == "ping" {
+                    self.pings += 1;
+                    Ok(())
+                } else {
+                    Err("unknown".into())
+                }
+            }
+            fn build_ui(&self, _report: &StageTickReport) -> Option<UiNode> {
+                Some(UiNode {
+                    id: "root".into(),
+                    kind: UiKind::Panel,
+                    style: UiStyle {
+                        axis: FlexAxis::Column,
+                        width: Some(300.0),
+                        ..UiStyle::default()
+                    },
+                    children: vec![
+                        UiNode {
+                            id: "title".into(),
+                            kind: UiKind::Label {
+                                text: "Ganbate 엔진 · テスト".into(),
+                            },
+                            style: UiStyle::default(),
+                            children: Vec::new(),
+                        },
+                        UiNode {
+                            id: "go_btn".into(),
+                            kind: UiKind::Button {
+                                label: "Ping".into(),
+                                action_id: "ping".into(),
+                            },
+                            style: UiStyle::default(),
+                            children: Vec::new(),
+                        },
+                        UiNode {
+                            id: "pin".into(),
+                            kind: UiKind::AnchorPin {
+                                anchor_id: "beacon_pin".into(),
+                                label: "Beacon".into(),
+                            },
+                            style: UiStyle::default(),
+                            children: Vec::new(),
+                        },
+                    ],
+                })
+            }
+        }
+
+        assert!(measure_text_width_px("엔진", 14.0) > measure_text_width_px("en", 14.0));
+        let mut game = HostedGame::mount(
+            StageRuntime::new(DEFAULT_FIXED_DT),
+            DummyPlugin { pings: 0 },
+        )
+        .expect("mount");
+        game.dispatch(&GameCommand {
+            kind: "ping".into(),
+            payload: Value::Null,
+        })
+        .expect("dispatch");
+        assert_eq!(game.plugin.pings, 1);
+
+        let report = game.step_fixed(1);
+        let ui = game.build_ui(&report).expect("ui");
+        let out = layout_ui(&ui, 1280.0, 720.0, &report.anchors);
+        let btn_node = out
+            .a11y
+            .iter()
+            .find(|n| n.role == A11yRole::Button)
+            .expect("button a11y");
+        assert_eq!(
+            out.hit_test(
+                btn_node.rect.x + btn_node.rect.w * 0.5,
+                btn_node.rect.y + btn_node.rect.h * 0.5,
+            ),
+            Some("ping")
+        );
+        assert!(out.a11y.iter().any(|n| n.id == "pin"));
     }
 }
