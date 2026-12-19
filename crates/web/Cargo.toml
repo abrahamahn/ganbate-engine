@@ -14,3 +14,4 @@ crate-type = ["cdylib"]
 ganbate-engine = { path = "../.." }
 ganbate-graph = { path = "../graph" }
 ganbate-physics = { path = "../physics" }
+ganbate-runtime = { path = "../runtime" }

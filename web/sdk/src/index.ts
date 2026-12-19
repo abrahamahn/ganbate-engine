@@ -1,5 +1,6 @@
 export { createEngine } from './engine.ts';
 export { createGraphSolver } from './graph-solver.ts';
+export { createStageRuntime } from './stage-runtime.ts';
 export { startPlayer, startSelfTest } from './player-runtime.ts';
 export {
   gradeOnceFor,

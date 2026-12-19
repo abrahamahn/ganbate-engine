@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { createStageRuntime } from '../dist/ganbate.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WASM_PATH = path.resolve(
+  __dirname,
+  '../../target/wasm32-unknown-unknown/release/ganbate_web.wasm',
+);
+
+const NATIVE_X86_64_M1_HASH = 'a888718b4e1a8594';
+
+const SAMPLE_PREFAB = {
+  ganbate: 'prefab',
+  version: 1,
+  id: 'prefab_beacon',
+  name: 'BeaconRig',
+  entities: {
+    root: {
+      name: 'BeaconRoot',
+      order: 'V',
+      components: {
+        transform: { translation: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      },
+    },
+    lamp: {
+      name: 'BeaconLamp',
+      parent: 'root',
+      order: 'V',
+      components: {
+        transform: { translation: [0, 2.0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        anchor: { id: 'beacon_label', offset: [0, 0.5, 0] },
+      },
+    },
+  },
+};
+
+const SAMPLE_VFX = {
+  budgetMaxParticles: 128,
+  durationS: 2,
+  emitters: [
+    {
+      angularVelocityDeg: [-140, 140],
+      blendMode: 'additive',
+      bursts: [],
+      colorOverLife: [
+        { rgba: [1, 0.92, 0.58, 0], t: 0 },
+        { rgba: [1, 0.78, 0.32, 0.95], t: 0.1 },
+        { rgba: [0.96, 0.38, 0.12, 0.7], t: 0.7 },
+        { rgba: [0.55, 0.12, 0.04, 0], t: 1 },
+      ],
+      curlNoise: { amplitude: 0.75, frequency: 1.35, scrollSpeed: 0.8 },
+      direction: [0, 1, 0],
+      drag: 0.4,
+      enabled: true,
+      gravity: [0, 0.45, 0],
+      id: 'ember_updraft',
+      initialRotationDeg: [0, 360],
+      lifetimeS: [1.6, 3],
+      maxParticles: 96,
+      offset: [0, 0, 0],
+      shape: { kind: 'disc', radius: 0.35 },
+      sizeBase: [0.012, 0.026],
+      sizeOverLife: [
+        { t: 0, value: 0.5 },
+        { t: 0.25, value: 1 },
+        { t: 1, value: 0 },
+      ],
+      spawnRate: 22,
+      speed: [0.45, 1.15],
+    },
+  ],
+  id: 'ember_fx',
+  looping: false,
+  name: 'Ember',
+  schema: 'ganbate.vfx/1',
+  seed: 42,
+  warmupS: 0,
+};
+
+const SAMPLE_SEQUENCE = {
+  durationMs: 1000,
+  fps: 60,
+  looping: false,
+  markers: [],
+  name: 'IntroSweep',
+  schema: 'ganbate.sequence/1',
+  tracks: [
+    {
+      id: 'cam',
+      kind: 'camera',
+      label: 'MainCam',
+      muted: false,
+      sections: [
+        {
+          curve: { type: 'smoothstep' },
+          endMs: 1000,
+          fovFrom: 45,
+          fovTo: 40,
+          fromEye: [0, 3, 10],
+          fromTarget: [0, 1.5, 0],
+          id: 'c1',
+          startMs: 0,
+          toEye: [4, 3.5, 8],
+          toTarget: [1, 1.5, 0],
+          view: 'hero',
+        },
+      ],
+    },
+    {
+      id: 'move_root',
+      kind: 'transform',
+      label: 'BeaconSlide',
+      muted: false,
+      sections: [
+        {
+          arcLift: 0.5,
+          curve: { type: 'easeOutQuart' },
+          endMs: 1000,
+          fromEulerDeg: [0, 0, 0],
+          fromPos: [0, 0, 0],
+          fromScale: [1, 1, 1],
+          id: 't1',
+          startMs: 0,
+          toEulerDeg: [0, 90, 0],
+          toPos: [2, 0, -1],
+          toScale: [1, 1, 1],
+        },
+      ],
+      target: 'beacon_a',
+    },
+    {
+      id: 'anim',
+      kind: 'skeletal',
+      label: 'RigIdle',
+      muted: false,
+      sections: [
+        {
+          blendInMs: 100,
+          blendOutMs: 100,
+          clip: 'idle_pulse',
+          clipOffsetS: 0,
+          endMs: 1000,
+          id: 's1',
+          speed: 1,
+          startMs: 0,
+          weight: 1,
+        },
+      ],
+      target: 'beacon_a',
+    },
+    {
+      id: 'vfx_t',
+      kind: 'vfx',
+      label: 'Sparks',
+      muted: false,
+      target: 'beacon_a',
+      triggers: [
+        {
+          atMs: 0,
+          burstMultiplier: 1,
+          durationMs: 1000,
+          effect: 'ember_fx',
+          id: 'v1',
+          scale: 1,
+        },
+      ],
+    },
+    {
+      bus: 'sfx',
+      id: 'aud_t',
+      kind: 'audio',
+      label: 'Chime',
+      muted: false,
+      triggers: [
+        {
+          atMs: 50,
+          cue: 'beacon_chime',
+          gainDb: -3,
+          id: 'a1',
+          pitchSemitones: 0,
+        },
+      ],
+    },
+  ],
+};
+
+test('ganbate-runtime WASM matches Native x86_64 64-bit state_hash bit-for-bit across prefabs, sequencer, VFX, audio & anchors', async (t) => {
+  if (!existsSync(WASM_PATH)) {
+    t.skip(`compiled ganbate_web.wasm not found at ${WASM_PATH}`);
+    return;
+  }
+
+  const wasmBytes = readFileSync(WASM_PATH);
+  const stage = await createStageRuntime({ wasm: wasmBytes });
+  try {
+    stage.registerPrefab('prefab_beacon', SAMPLE_PREFAB);
+    const spawned = stage.spawnPrefab({ prefab: 'prefab_beacon', instance_id: 'beacon_a' });
+    assert.equal(spawned.length, 2);
+
+    stage.registerVfx(SAMPLE_VFX);
+    stage.registerSequence('intro', SAMPLE_SEQUENCE);
+    stage.playSequence('intro', 1.0);
+
+    const r1 = stage.stepFixed(40, false);
+    const r2 = stage.stepFixed(40, true);
+
+    assert.equal(r2.total_steps, 80);
+    assert.equal(
+      r2.state_hash,
+      NATIVE_X86_64_M1_HASH,
+      `WASM state_hash (${r2.state_hash}) must match Native x86_64 (${NATIVE_X86_64_M1_HASH})`,
+    );
+
+    assert.equal(r1.vfx.fired_bursts.length + r2.vfx.fired_bursts.length, 1);
+    assert.equal(r1.audio.fired_cues.length + r2.audio.fired_cues.length, 1);
+    assert.ok(r2.vfx.active_particles > 0);
+    assert.equal(r2.skeletal.length, 1);
+    assert.equal(r2.skeletal[0].clip, 'idle_pulse');
+    assert.equal(r2.anchors.length, 1);
+    assert.equal(r2.anchors[0].id, 'beacon_label');
+    assert.equal(r2.anchors[0].visible, true);
+    assert.ok(r2.anchors[0].depth > 0);
+    assert.equal(r2.entities?.length, 2);
+
+    // Scrubbing must not re-fire past audio/VFX cues.
+    const scrubbed = stage.scrubSequence('intro', 500, false);
+    assert.equal(scrubbed.audio.fired_cues.length, 0);
+    assert.equal(scrubbed.vfx.fired_bursts.length, 0);
+
+    // Despawning root cleans up the entire derived prefab subtree.
+    assert.equal(stage.despawn('beacon_a'), 2);
+  } finally {
+    stage.dispose();
+  }
+});

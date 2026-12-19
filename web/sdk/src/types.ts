@@ -624,6 +624,9 @@ export interface GanbateEngine {
     mode?: 'project' | 'reject',
   ): GanbateGraphCommit;
 
+  /** Unified pure-Rust `ganbate-runtime` stage, prefab, sequencer, VFX, audio & anchor engine. */
+  readonly stage: GanbateStageRuntime;
+
   /** Loads a GLB; its images are decoded into textures. The optional signal cancels this
    * load only. Failure/cancellation discards partial model/texture allocations; engine
    * destruction or device loss cancels all outstanding model loads. Missing image decode
@@ -732,4 +735,111 @@ export interface GanbateHostOptions {
   readonly settled?: boolean;
   readonly bundles?: boolean;
   readonly checkErrors?: boolean;
+}
+
+export interface GanbateStageCamera {
+  readonly eye: readonly [number, number, number];
+  readonly target: readonly [number, number, number];
+  readonly up: readonly [number, number, number];
+  readonly fov_y_deg: number;
+  readonly aspect: number;
+}
+
+export interface GanbateProjectedAnchor {
+  readonly id: string;
+  readonly entity_id: string;
+  readonly world_pos: readonly [number, number, number];
+  readonly x: number;
+  readonly y: number;
+  readonly depth: number;
+  readonly visible: boolean;
+  readonly on_screen: boolean;
+}
+
+export interface GanbateStageEntitySnapshot {
+  readonly id: string;
+  readonly name: string;
+  readonly parent: string | null;
+  readonly visible: boolean;
+  readonly world_pos: readonly [number, number, number];
+  readonly world_matrix: readonly number[];
+}
+
+export interface GanbateStageTickReport {
+  readonly steps: number;
+  readonly total_steps: number;
+  readonly sim_time_s: number;
+  readonly state_hash: string;
+  readonly physics_hash: string | null;
+  readonly camera: GanbateStageCamera;
+  readonly anchors: readonly GanbateProjectedAnchor[];
+  readonly skeletal: readonly {
+    readonly target: string;
+    readonly clip: string;
+    readonly clip_time_s: number;
+    readonly weight: number;
+  }[];
+  readonly vfx: {
+    readonly active_particles: number;
+    readonly additive_particles: number;
+    readonly alpha_particles: number;
+    readonly within_budget: boolean;
+    readonly fired_bursts: readonly {
+      readonly instance_id: string;
+      readonly effect: string;
+      readonly target: string;
+    }[];
+  };
+  readonly audio: {
+    readonly active_voices: number;
+    readonly peak_db: number;
+    readonly fired_cues: readonly {
+      readonly bus: string;
+      readonly cue: string;
+      readonly gain_db: number;
+      readonly pitch_semitones: number;
+      readonly voice_handle: number | null;
+    }[];
+  };
+  readonly entities?: readonly GanbateStageEntitySnapshot[];
+}
+
+export interface GanbateSpawnPrefabRequest {
+  readonly prefab: string;
+  readonly instance_id: string;
+  readonly parent?: string | null;
+  readonly transform?: {
+    readonly translation?: readonly [number, number, number];
+    readonly rotation?: readonly [number, number, number];
+    readonly scale?: readonly [number, number, number];
+  };
+  readonly overrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+}
+
+/** Unified pure-Rust `ganbate-runtime` (`StageRuntime`) running inside `ganbate_web.wasm`. */
+export interface GanbateStageRuntime {
+  reset(fixedDt?: number): void;
+  registerPrefab(assetId: string, doc: Record<string, unknown> | string): void;
+  loadScene(doc: Record<string, unknown> | string): number;
+  spawnPrefab(req: GanbateSpawnPrefabRequest): readonly string[];
+  despawn(entityId: string): number;
+  registerVfx(asset: Record<string, unknown> | string): void;
+  registerSequence(id: string, sequence: Record<string, unknown> | string): void;
+  playSequence(id: string, speed?: number): void;
+  scrubSequence(id: string, timeMs: number, includeEntities?: boolean): GanbateStageTickReport;
+  stopSequence(id: string): boolean;
+  setCamera(
+    eye: readonly [number, number, number],
+    target: readonly [number, number, number],
+    fovYDeg?: number,
+    aspect?: number,
+  ): void;
+  registerAnchor(
+    id: string,
+    entityId: string,
+    localOffset?: readonly [number, number, number],
+  ): void;
+  stepFixed(steps: number, includeEntities?: boolean): GanbateStageTickReport;
+  advance(dtS: number, includeEntities?: boolean): GanbateStageTickReport;
+  dispose(): void;
 }

@@ -1,5 +1,6 @@
 import { mapBounded, preparationBoundary } from './preparation.ts';
 import { graphCalls, scratchFor } from './graph-solver.ts';
+import { stageCalls } from './stage-runtime.ts';
 import { createFrameGate } from './pass-timing.ts';
 import {
   copiesDirectly,
@@ -736,6 +737,7 @@ export async function createEngine(options: CreateEngineOptions): Promise<Ganbat
       return JSON.parse(new TextDecoder().decode(new Uint8Array(x.memory.buffer, p, len)));
     },
     ...graphCalls(x, { reserve, place }),
+    stage: stageCalls(x, { reserve, place, free: () => {} }),
     async loadModel(source: string | ArrayBuffer | Uint8Array, { signal }: { readonly signal?: AbortSignal } = {}) {
       const controller = new AbortController();
       const cancel = () => controller.abort(signal?.reason);

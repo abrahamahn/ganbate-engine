@@ -29,6 +29,7 @@ dependencies = [
  "ganbate-jobs",
  "ganbate-physics",
  "ganbate-pipeline",
+ "ganbate-runtime",
  "ganbate-scene",
  "ganbate-shader",
 ]
@@ -58,6 +59,20 @@ dependencies = [
  "ganbate-assets",
  "ganbate-core",
  "ganbate-scene",
+]
+
+[[package]]
+name = "ganbate-runtime"
+version = "0.2.0"
+dependencies = [
+ "ganbate-audio",
+ "ganbate-core",
+ "ganbate-graph",
+ "ganbate-jobs",
+ "ganbate-physics",
+ "ganbate-scene",
+ "ganbate-seq",
+ "ganbate-vfx",
 ]
 
 [[package]]
@@ -92,4 +107,5 @@ dependencies = [
  "ganbate-engine",
  "ganbate-graph",
  "ganbate-physics",
+ "ganbate-runtime",
 ]

@@ -10,18 +10,16 @@ and ends with tests that prove it. The [design](design/README.md) explains the p
 
 | Milestone | Ships | Status |
 | --- | --- | --- |
-| M0 Foundation | Stylized renderer on Vulkan, Metal, WebGPU and WebGL 2; Look files; props, overlays, prop shaders, game lights; animated glTF models; web library mode | done |
-| M1 Scene and editor foundation | Scene and prefab documents, schemas, undo; asset database; import that keeps objects; cook with entity tables; world objects that move, hide and pick; Ganbate Studio host and interface | done |
-| M2 Look, light, material and camera | Editing the style and lighting live on a running game and a phone | next |
-| M3 Game stages and sequences | Game components, plugins, anchors, prefab overrides, sequencer, play in editor | |
-| M4 Parity and switch | The first game fully on Ganbate per surface and platform; old renderer deleted | |
-| M5 Landscape and vegetation | Terrain sculpt and paint, foliage, water bodies | |
-| M6 Characters | Animation graphs, look-at and IK, spring bones, expressions, character creator | |
-| M7 Effects and audio | Particle system and editor; audio engine with buses, banks and mixes | |
-| M8 Native apps | iOS and Android app shells, text, native interface with accessibility, haptics | |
-| M9 Prove reuse and open worlds | A second, non-card game with movement and collision; streaming cells, HLOD, jobs | |
-| Physics (ahead of M9) | Rigid bodies, colliders, joints, queries, a character controller; Simulate in Ganbate Studio; native and browser state-hash checks | done |
-| M10 Consoles | Private platform modules and certification work | |
+| M0 Foundation & Thin-Client Freeze | Stylized + PBR renderer on Vulkan, Metal, WebGPU and WebGL 2; Look files; animated glTF models; web library mode; M0 thin-client deletion manifest & CI freeze in `ganbate-main` | done |
+| M1 Scene, Editor & Unified Runtime Spine (`ganbate-runtime`) | Scene/prefab documents, schemas, undo, GBEW v4 entity tables, Ganbate Studio host + UI, and `crates/runtime` unifying prefabs, hierarchy transforms, `ganbate-seq`, `ganbate-vfx`, `ganbate-audio`, `ganbate-physics`, and 3D-to-2D anchors with bit-exact Native/WASM parity (`a888718b4e1a8594`) | done |
+| M2 Playable Character, AnimGraph & Spring-Arm Camera | Platform-neutral input actions, `ganbate-physics` character controller loop, `ganbate.animgraph/1` blend spaces + Two-Bone IK/Look-At, spring chains, collision camera, PIE | next |
+| M3 Open-World Terrain, Foliage & Graphics Upgrades | Editable heightfield terrain + splatmaps, instanced biome foliage LOD + wind, Cascaded Shadow Maps, volumetric/height fog, wet weather Look parity | |
+| M4 Open-World Streaming Cells, HLOD & Reference World | Spatial streaming cells (`128 m`), background `ganbate-jobs` loading, HLOD proxies, `f64` floating-origin shifting, playable pure-Rust open-world slice live on `ganbate.io/demo` | |
+| M5 Casino Strangler Migration & Legacy TS Deletion | Migrate poker/casino 3D presentation (world/camera → VFX/audio/anchors → character/IK → pure-Rust stage crate) onto `ganbate-runtime` + Studio data and permanently delete legacy TS 3D files | |
+| M6 Thin Web Client Lock-In | Enforce thin-client LOC/import ceilings in CI; zero 3D math, timelines, or physics in TypeScript | |
+| M7 Native Multi-Platform Parity (Desktop / iOS / Android) | In-engine text/shaping & retained UI (`ganbate-ui`), native app shells running Open-World + Casino from identical cooked packages and Rust crates | |
+| Physics (built ahead of open worlds) | Rigid bodies, colliders, joints, queries, character controller; Simulate in Ganbate Studio; bit-exact Native/WASM state-hash checks (`7f2f02ed54589f36`, `0108a87280ac5545`) | done |
+| M8+ Consoles | Private platform modules and certification work | |
 
 The six milestones this roadmap replaces map onto it: *Player* is M0 (native presentation on Linux; Windows
 cross-built), *Assets and world* is M1, *Animation and replay* is M3 (cues, seeking) and M6, *Editor and builder*

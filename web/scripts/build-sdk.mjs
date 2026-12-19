@@ -186,6 +186,7 @@ function emitSdkDeclarations(outDir) {
       'engine.d.ts',
       'graph-solver.d.ts',
       'player-runtime.d.ts',
+      'stage-runtime.d.ts',
       'texture-source.d.ts',
       'webgl-host.d.ts',
       'webgpu-host.d.ts',

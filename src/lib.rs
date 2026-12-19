@@ -20,3 +20,4 @@ pub mod window;
 
 pub use ganbate_assets as assets;
 pub use ganbate_core::*;
+pub use ganbate_runtime as runtime;

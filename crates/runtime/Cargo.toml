@@ -1,0 +1,17 @@
+[package]
+name = "ganbate-runtime"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+description = "Unified deterministic runtime for Ganbate Engine: stage entities, prefabs, sequencer, VFX, audio, physics, and 3D-to-2D anchors."
+
+[dependencies]
+ganbate-audio = { path = "../audio" }
+ganbate-core = { path = "../core" }
+ganbate-graph = { path = "../graph" }
+ganbate-jobs = { path = "../jobs" }
+ganbate-physics = { path = "../physics" }
+ganbate-scene = { path = "../scene" }
+ganbate-seq = { path = "../seq" }
+ganbate-vfx = { path = "../vfx" }

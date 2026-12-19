@@ -30,6 +30,7 @@ const EXPECTED_CRATES = [
   'jobs',
   'physics',
   'pipeline',
+  'runtime',
   'scene',
   'seq',
   'shader',

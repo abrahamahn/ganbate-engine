@@ -18,6 +18,7 @@ mod graph;
 mod physics;
 mod runtime;
 mod selftest;
+mod stage;
 
 use ganbate_engine::gpu::Device;
 use ganbate_engine::render::{

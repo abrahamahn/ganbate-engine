@@ -244,4 +244,37 @@ export interface GanbateWasmExports {
   ganbate_rt_model_node_visible(inst: number, node: number, visible: number): number;
   ganbate_rt_model_tint(inst: number, r: number, g: number, b: number, a: number): number;
   ganbate_rt_model_owner(propInst: number, out: number): number;
+
+  ganbate_stage_reset?(fixedDt: number): number;
+  ganbate_stage_register_prefab?(idPtr: number, idLen: number, docPtr: number, docLen: number): number;
+  ganbate_stage_load_scene?(docPtr: number, docLen: number): number;
+  ganbate_stage_spawn_prefab?(reqPtr: number, reqLen: number): number;
+  ganbate_stage_despawn?(idPtr: number, idLen: number): number;
+  ganbate_stage_register_vfx?(docPtr: number, docLen: number): number;
+  ganbate_stage_register_sequence?(idPtr: number, idLen: number, docPtr: number, docLen: number): number;
+  ganbate_stage_play_sequence?(idPtr: number, idLen: number, speed: number): number;
+  ganbate_stage_scrub_sequence?(idPtr: number, idLen: number, timeMs: number, includeEntities: number): number;
+  ganbate_stage_stop_sequence?(idPtr: number, idLen: number): number;
+  ganbate_stage_set_camera?(
+    eyeX: number,
+    eyeY: number,
+    eyeZ: number,
+    targetX: number,
+    targetY: number,
+    targetZ: number,
+    fovYDeg: number,
+    aspect: number,
+  ): number;
+  ganbate_stage_register_anchor?(
+    idPtr: number,
+    idLen: number,
+    entityPtr: number,
+    entityLen: number,
+    ox: number,
+    oy: number,
+    oz: number,
+  ): number;
+  ganbate_stage_step_fixed?(steps: number, includeEntities: number): number;
+  ganbate_stage_advance?(dtS: number, includeEntities: number): number;
+  ganbate_stage_result?(out: number, cap: number): number;
 }

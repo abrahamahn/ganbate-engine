@@ -15,6 +15,7 @@ members = [
     "crates/jobs",
     "crates/physics",
     "crates/pipeline",
+    "crates/runtime",
     "crates/scene",
     "crates/seq",
     "crates/shader",
@@ -28,6 +29,7 @@ ganbate-core = { path = "crates/core" }
 ganbate-assets = { path = "crates/assets" }
 ganbate-jobs = { path = "crates/jobs" }
 ganbate-pipeline = { path = "crates/pipeline" }
+ganbate-runtime = { path = "crates/runtime" }
 ganbate-scene = { path = "crates/scene" }
 ganbate-shader = { path = "crates/shader" }
 ganbate-physics = { path = "crates/physics" }
