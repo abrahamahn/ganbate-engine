@@ -60,6 +60,8 @@ export function stageCalls(
     | 'ganbate_stage_set_environment'
     | 'ganbate_stage_export_world_state'
     | 'ganbate_stage_import_world_state'
+    | 'ganbate_stage_set_camera_mode'
+    | 'ganbate_stage_warp_to_landmark'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -502,6 +504,26 @@ export function stageCalls(
         'stage.importWorldState',
       );
       return res.applied_deltas;
+    },
+    setCameraMode(mode) {
+      const fn = reqExport(x.ganbate_stage_set_camera_mode, 'ganbate_stage_set_camera_mode');
+      const modeB = encoder.encode(mode);
+      const [modeP] = scratch.place(modeB);
+      const res = readJson<{ readonly camera_mode: string }>(
+        fn(modeP, modeB.byteLength),
+        'stage.setCameraMode',
+      );
+      return res.camera_mode;
+    },
+    warpToLandmark(landmarkId) {
+      const fn = reqExport(x.ganbate_stage_warp_to_landmark, 'ganbate_stage_warp_to_landmark');
+      const idB = encoder.encode(landmarkId);
+      const [idP] = scratch.place(idB);
+      const res = readJson<{ readonly feet: readonly [number, number, number] }>(
+        fn(idP, idB.byteLength),
+        'stage.warpToLandmark',
+      );
+      return res.feet;
     },
     dispose() {
       scratch.free();

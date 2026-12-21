@@ -50,7 +50,7 @@ use ganbate_vfx::{VfxAsset, VfxStats};
 
 use crate::anchor::{AnchorRegistry, ProjectedAnchor};
 use crate::animgraph::{AnimGraphConfig, AnimGraphOutput, AnimGraphRuntime};
-use crate::camera::SpringArmCamera;
+use crate::camera::{CameraMode, SpringArmCamera};
 use crate::character::{CharacterSnapshot, LocomotionConfig, PlayerController};
 use crate::foliage::FoliageRule;
 use crate::fx::{DispatchedAudioCue, DispatchedVfxBurst, FxRuntime, WorldParticle};
@@ -115,6 +115,15 @@ pub struct StageTickReport {
     pub landmarks: Option<LandmarkStatus>,
     pub physics_impacts: u64,
     pub env: Option<WorldEnvironment>,
+    pub camera_mode: Option<CameraMode>,
+}
+
+/// Per-prop vertical kinematics & fluid-immersion state for impact/splash audio and buoyancy.
+struct DynamicPropState {
+    prev_y: f32,
+    prev_vy: f32,
+    material: String,
+    submerged: bool,
 }
 
 /// Unified pure-Rust game & simulation runtime shared across native desktop/mobile and WebAssembly.
@@ -146,8 +155,8 @@ pub struct StageRuntime {
     last_stream: Option<StreamTelemetry>,
     /// Live dynamic physics entities bound directly to `StageWorld` entities (`entity_id -> (BodyId, visual_scale)`).
     dynamic_entities: BTreeMap<String, (BodyId, Vec3)>,
-    /// Previous vertical kinematics `(prev_y, prev_vy, material_tag)` per dynamic prop for impact audio/VFX.
-    dynamic_kinematics: BTreeMap<String, (f32, f32, String)>,
+    /// Previous vertical kinematics & immersion state per dynamic prop for impact/splash audio & buoyancy.
+    dynamic_kinematics: BTreeMap<String, DynamicPropState>,
     triggers: Vec<TriggerVolume>,
     last_trigger_events: Vec<TriggerEvent>,
     discovered_landmarks: BTreeSet<String>,
@@ -534,8 +543,15 @@ impl StageRuntime {
         );
         self.stage.set_world_matrix_override(&id, Some(scaled));
         self.stage.recompute_world_matrices();
-        self.dynamic_kinematics
-            .insert(id.clone(), (position[1], 0.0, material.to_string()));
+        self.dynamic_kinematics.insert(
+            id.clone(),
+            DynamicPropState {
+                prev_y: position[1],
+                prev_vy: 0.0,
+                material: material.to_string(),
+                submerged: false,
+            },
+        );
         self.dynamic_entities.insert(id, (body, visual_scale));
         Ok(())
     }
@@ -635,6 +651,100 @@ impl StageRuntime {
 
     pub fn set_spring_arm(&mut self, arm: Option<SpringArmCamera>) {
         self.spring_arm = arm;
+    }
+
+    /// Switches the active open-world camera mode (`ThirdPerson`, `FirstPerson`, `AerialOverlook`).
+    pub fn set_camera_mode(&mut self, mode: CameraMode) -> CameraMode {
+        let arm = self.spring_arm.get_or_insert_with(SpringArmCamera::default);
+        arm.set_mode(mode);
+        if let Some(ch) = self.last_character {
+            let phys_ref = self.physics.as_ref().map(|p| &p.world);
+            let terrain_ref = self.terrain.as_ref();
+            self.camera = arm.step(self.fixed_dt, ch.feet_position, phys_ref, |x, z| {
+                terrain_ref.map_or(0.0, |t| t.height_at(x, z))
+            });
+        }
+        mode
+    }
+
+    pub fn camera_mode(&self) -> Option<CameraMode> {
+        self.spring_arm.as_ref().map(|a| a.mode)
+    }
+
+    /// Fast-travels the playable character to a registered landmark trigger (`id` or `"next"` to
+    /// jump to the nearest undiscovered landmark / cycle), returning the new feet position.
+    pub fn warp_to_landmark(&mut self, landmark_id: &str) -> Result<Vec3, String> {
+        let target = if landmark_id == "next" {
+            let origin = self
+                .last_character
+                .map(|c| c.feet_position)
+                .unwrap_or([0.0, 0.0, 0.0]);
+            self.triggers
+                .iter()
+                .filter(|t| !self.discovered_landmarks.contains(&t.id))
+                .min_by(|a, b| {
+                    let da = (a.center[0] - origin[0]).hypot(a.center[2] - origin[2]);
+                    let db = (b.center[0] - origin[0]).hypot(b.center[2] - origin[2]);
+                    da.total_cmp(&db)
+                })
+                .or_else(|| self.triggers.first())
+                .cloned()
+        } else {
+            self.triggers.iter().find(|t| t.id == landmark_id).cloned()
+        }
+        .ok_or_else(|| format!("unknown landmark '{landmark_id}'"))?;
+
+        let terrain_h = |x: f32, z: f32| self.terrain.as_ref().map_or(0.0, |t| t.height_at(x, z));
+        let sea_y = self.terrain.as_ref().map_or(0.0, |t| t.sea_level_y);
+        let (feet, yaw) = match target.id.as_str() {
+            "harbor_pier" => ([12.0, sea_y.max(0.0) + 1.05, 25.0], std::f32::consts::PI),
+            "shrine_gate" => ([0.0, terrain_h(0.0, -9.2), -9.2], 0.0),
+            "overlook_monolith" => ([-15.8, terrain_h(-15.8, -21.2), -21.2], -0.45),
+            "courtyard_waystone" => ([0.0, terrain_h(0.0, -4.6), -4.6], 0.18),
+            _ => (
+                [
+                    target.center[0],
+                    terrain_h(target.center[0], target.center[2] + 1.5).max(target.center[1]),
+                    target.center[2] + 1.5,
+                ],
+                0.0,
+            ),
+        };
+        let Some(player) = self.player.as_mut() else {
+            return Err("no player spawned".into());
+        };
+        let center_y = feet[1] + player.body.settings.half_height + player.body.settings.radius;
+        player.body.position = PhysVec3::new(feet[0], center_y, feet[2]);
+        player.velocity = [0.0; 3];
+        player.facing_yaw_rad = yaw;
+        let tr = player.entity_transform();
+        let ent_id = player.entity_id.clone();
+        let snap = player.snapshot();
+        self.stage.set_local_transform(&ent_id, tr);
+        self.last_character = Some(snap);
+        if let Some(arm) = self.spring_arm.as_mut() {
+            arm.yaw_rad = yaw;
+            let phys_ref = self.physics.as_ref().map(|p| &p.world);
+            let terrain_ref = self.terrain.as_ref();
+            self.camera = arm.step(self.fixed_dt, snap.feet_position, phys_ref, |x, z| {
+                terrain_ref.map_or(0.0, |t| t.height_at(x, z))
+            });
+        }
+        if let (Some(streamer), Some(terrain)) = (&mut self.streamer, &self.terrain) {
+            let world_focus = streamer.origin.local_to_world(snap.feet_position);
+            self.last_stream =
+                Some(streamer.update(world_focus, terrain, &self.foliage_rules, self.world_seed));
+        }
+        self.ensure_world_audio();
+        self.fx
+            .trigger_audio_cue("foley", "ow_jump_whoosh", -6.0, 2.0, Some(feet));
+        self.spawn_world_vfx_burst(
+            "ow_landmark_sparkle",
+            [feet[0], feet[1] + 0.6, feet[2]],
+            0.85,
+        );
+        self.stage.recompute_world_matrices();
+        Ok(feet)
     }
 
     pub fn set_action(&mut self, action: Action, pressed: bool) {
@@ -969,6 +1079,7 @@ impl StageRuntime {
             } else {
                 None
             },
+            camera_mode: self.spring_arm.as_ref().map(|a| a.mode),
         }
     }
 
@@ -1026,8 +1137,59 @@ impl StageRuntime {
             self.last_skeletal.extend(frame.skeletal);
         }
 
-        // 2. Step fixed-dt rigid-body physics and sync bound entities.
+        // 2. Apply deterministic open-world fluid buoyancy/drag, step 160 Hz rigid-body physics,
+        //    and sync bound entities + impact/splash audio & VFX.
+        let sim_t = self.sim_time_s();
+        let sea_level = self.terrain.as_ref().map(|t| t.sea_level_y);
         if let Some(phys) = &mut self.physics {
+            let mut pending_splashes: Vec<(Vec3, f32)> = Vec::new();
+            if let Some(sea_y) = sea_level {
+                for (ent_id, &(body_id, visual_scale)) in &self.dynamic_entities {
+                    let Some(iso) = phys.world.body_pose(body_id) else {
+                        continue;
+                    };
+                    let Some(mass) = phys.world.mass(body_id) else {
+                        continue;
+                    };
+                    let wave_y = sea_y
+                        + 0.05
+                            * (sim_t * 2.1 + iso.position.x * 0.35 + iso.position.z * 0.25).sin();
+                    let half_h = (visual_scale[1] * 0.5).max(0.15);
+                    let sub =
+                        ((wave_y - (iso.position.y - half_h)) / (2.0 * half_h)).clamp(0.0, 1.0);
+                    if let Some(st) = self.dynamic_kinematics.get_mut(ent_id) {
+                        if sub > 0.0 {
+                            let buoyancy_ratio = if st.material == "wood" { 1.65 } else { 0.42 };
+                            let f_buoy = mass * 9.81 * buoyancy_ratio * sub;
+                            phys.world
+                                .apply_force(body_id, PhysVec3::new(0.0, f_buoy, 0.0));
+                            if let Some(v) = phys.world.linear_velocity(body_id) {
+                                let damp = (1.0 - 2.6 * sub * dt).max(0.85);
+                                phys.world.set_linear_velocity(
+                                    body_id,
+                                    PhysVec3::new(v.x * damp, v.y * damp, v.z * damp),
+                                );
+                                if !st.submerged && sub > 0.05 && v.y < -0.5 {
+                                    st.submerged = true;
+                                    pending_splashes.push((
+                                        [iso.position.x, wave_y + 0.05, iso.position.z],
+                                        (-v.y).min(12.0),
+                                    ));
+                                }
+                            }
+                            if let Some(w) = phys.world.angular_velocity(body_id) {
+                                let adamp = (1.0 - 3.2 * sub * dt).max(0.85);
+                                phys.world.set_angular_velocity(
+                                    body_id,
+                                    PhysVec3::new(w.x * adamp, w.y * adamp, w.z * adamp),
+                                );
+                            }
+                        } else {
+                            st.submerged = false;
+                        }
+                    }
+                }
+            }
             phys.world.step(dt);
             for (&body_idx, ent_id) in &self.physics_bindings {
                 if let Some(body) = phys.bodies.get(body_idx)
@@ -1043,23 +1205,40 @@ impl StageRuntime {
                     let mat = scale_matrix_columns(iso.to_matrix(), visual_scale);
                     self.stage.set_world_matrix_override(ent_id, Some(mat));
                     let cur_y = iso.position.y;
-                    if let Some((prev_y, prev_vy, mat_tag)) =
-                        self.dynamic_kinematics.get_mut(ent_id)
-                    {
-                        let cur_vy = (cur_y - *prev_y) / dt;
-                        let delta_vy = cur_vy - *prev_vy;
-                        if *prev_vy < -1.8 && delta_vy > 1.4 {
-                            let is_wood = mat_tag == "wood";
+                    if let Some(st) = self.dynamic_kinematics.get_mut(ent_id) {
+                        let cur_vy = (cur_y - st.prev_y) / dt;
+                        let delta_vy = cur_vy - st.prev_vy;
+                        if st.prev_vy < -1.8 && delta_vy > 1.4 {
+                            let is_wood = st.material == "wood";
                             let pos = [
                                 iso.position.x,
                                 cur_y - visual_scale[1] * 0.4,
                                 iso.position.z,
                             ];
-                            pending_impacts.push((pos, (-*prev_vy).min(14.0), is_wood));
+                            pending_impacts.push((pos, (-st.prev_vy).min(14.0), is_wood));
                         }
-                        *prev_y = cur_y;
-                        *prev_vy = cur_vy;
+                        st.prev_y = cur_y;
+                        st.prev_vy = cur_vy;
                     }
+                }
+            }
+            for (pos, speed) in pending_splashes {
+                self.physics_impacts += 1;
+                if self.world_audio_ready {
+                    let gain_db = (-12.0 + (speed / 10.0) * 9.0).clamp(-12.0, -2.0);
+                    let cue = self.fx.trigger_audio_cue(
+                        "sfx",
+                        "ow_water_splash",
+                        gain_db,
+                        0.0,
+                        Some(pos),
+                    );
+                    fired_audio.push(cue);
+                    self.spawn_world_vfx_burst(
+                        "ow_water_spray",
+                        pos,
+                        (0.75 + speed * 0.09).min(1.65),
+                    );
                 }
             }
             for (pos, speed, is_wood) in pending_impacts {

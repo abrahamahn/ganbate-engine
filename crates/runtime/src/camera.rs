@@ -8,9 +8,38 @@ use ganbate_physics::world::{PhysicsWorld, QueryFilter};
 
 use crate::math::{CameraFrame, Vec3, add3, normalize3, sub3};
 
-/// Third-person spring-arm camera controller with instant wall pull-in and smooth spring recovery.
+/// Selectable open-world camera modes driven directly by [`SpringArmCamera`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraMode {
+    ThirdPerson,
+    FirstPerson,
+    AerialOverlook,
+}
+
+impl CameraMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ThirdPerson => "third_person",
+            Self::FirstPerson => "first_person",
+            Self::AerialOverlook => "aerial_overlook",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "third_person" | "third" | "3rd" => Some(Self::ThirdPerson),
+            "first_person" | "first" | "1st" => Some(Self::FirstPerson),
+            "aerial_overlook" | "aerial" | "overlook" => Some(Self::AerialOverlook),
+            _ => None,
+        }
+    }
+}
+
+/// Third-person / first-person / aerial spring-arm camera controller with instant wall pull-in
+/// and smooth spring recovery.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpringArmCamera {
+    pub mode: CameraMode,
     pub yaw_rad: f32,
     pub pitch_rad: f32,
     pub min_pitch_rad: f32,
@@ -29,12 +58,13 @@ pub struct SpringArmCamera {
 impl Default for SpringArmCamera {
     fn default() -> Self {
         Self {
+            mode: CameraMode::ThirdPerson,
             yaw_rad: 0.0,
             pitch_rad: -0.22,
             min_pitch_rad: -1.15,
             max_pitch_rad: 0.85,
-            target_arm_length: 5.2,
-            current_arm_length: 5.2,
+            target_arm_length: 5.4,
+            current_arm_length: 5.4,
             min_arm_length: 0.85,
             wall_margin: 0.28,
             recover_rate: 7.5,
@@ -47,6 +77,27 @@ impl Default for SpringArmCamera {
 }
 
 impl SpringArmCamera {
+    pub fn set_mode(&mut self, mode: CameraMode) {
+        self.mode = mode;
+        match mode {
+            CameraMode::ThirdPerson => {
+                self.target_arm_length = 5.4;
+                self.shoulder_right = 0.35;
+                self.fov_y_deg = 46.0;
+            }
+            CameraMode::FirstPerson => {
+                self.shoulder_right = 0.0;
+                self.fov_y_deg = 62.0;
+            }
+            CameraMode::AerialOverlook => {
+                self.target_arm_length = 18.0;
+                self.current_arm_length = self.current_arm_length.max(12.0);
+                self.shoulder_right = 0.0;
+                self.fov_y_deg = 48.0;
+            }
+        }
+    }
+
     pub fn apply_look_delta(&mut self, yaw_delta: f32, pitch_delta: f32) {
         if yaw_delta.is_finite() {
             self.yaw_rad = (self.yaw_rad + yaw_delta).rem_euclid(std::f32::consts::TAU);
@@ -69,12 +120,37 @@ impl SpringArmCamera {
         F: Fn(f32, f32) -> f32,
     {
         let (sy, cy) = self.yaw_rad.sin_cos();
-        let (sp, cp) = self.pitch_rad.sin_cos();
+        let eff_pitch = if self.mode == CameraMode::AerialOverlook {
+            self.pitch_rad.min(-0.56)
+        } else {
+            self.pitch_rad
+        };
+        let (sp, cp) = eff_pitch.sin_cos();
+
+        if self.mode == CameraMode::FirstPerson {
+            let forward = [cp * sy, sp, -cp * cy];
+            let eye = [anchor_feet[0], anchor_feet[1] + 1.68, anchor_feet[2]];
+            let look_target = add3(eye, [forward[0] * 4.0, forward[1] * 4.0, forward[2] * 4.0]);
+            return CameraFrame {
+                eye,
+                target: look_target,
+                up: [0.0, 1.0, 0.0],
+                fov_y_deg: self.fov_y_deg,
+                aspect: self.aspect,
+                near: 0.1,
+                far: 800.0,
+            };
+        }
 
         let right = [cy, 0.0, sy];
+        let pivot_y = if self.mode == CameraMode::AerialOverlook {
+            self.pivot_offset[1] + 0.85
+        } else {
+            self.pivot_offset[1]
+        };
         let pivot = [
             anchor_feet[0] + self.pivot_offset[0] + right[0] * self.shoulder_right,
-            anchor_feet[1] + self.pivot_offset[1],
+            anchor_feet[1] + pivot_y,
             anchor_feet[2] + self.pivot_offset[2] + right[2] * self.shoulder_right,
         ];
 
@@ -83,7 +159,9 @@ impl SpringArmCamera {
         let arm_dir = normalize3([-forward[0], -forward[1], -forward[2]]);
 
         let mut allowed_len = self.target_arm_length.max(self.min_arm_length);
-        if let Some(world) = physics {
+        if self.mode == CameraMode::ThirdPerson
+            && let Some(world) = physics
+        {
             let origin = PhysVec3::new(pivot[0], pivot[1], pivot[2]);
             let dir = PhysVec3::new(arm_dir[0], arm_dir[1], arm_dir[2]);
             if let Some(hit) = world.raycast(origin, dir, allowed_len, &QueryFilter::default()) {

@@ -437,6 +437,14 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     assert.ok(extracted.normals && Math.abs(extracted.normals[0] - 1) < 1e-4);
     assert.deepEqual([...(extracted.uvs ?? [])], [0, 0, 1, 0, 0, 1]);
     assert.deepEqual([...extracted.indices], [0, 1, 2]);
+
+    // Camera modes & landmark fast-travel warp via WASM.
+    assert.equal(stage.setCameraMode('aerial_overlook'), 'aerial_overlook');
+    const aerialTick = stage.stepFixed(2, false);
+    assert.equal(aerialTick.camera_mode, 'aerial_overlook');
+    assert.equal(stage.setCameraMode('third_person'), 'third_person');
+    const warpedFeet = stage.warpToLandmark('harbor_pier');
+    assert.ok(warpedFeet[2] > 20, `expected harbor pier warp Z>20, got ${warpedFeet[2]}`);
   } finally {
     stage.dispose();
   }

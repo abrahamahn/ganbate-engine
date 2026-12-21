@@ -763,3 +763,91 @@ fn open_world_environment_cycle_and_save_load_snapshot() {
     );
     assert_eq!(restored.environment().weather, "rain");
 }
+
+#[test]
+fn open_world_water_buoyancy_camera_modes_and_landmark_warp() {
+    use crate::camera::CameraMode;
+    use crate::foliage::FoliageRule;
+    use crate::terrain::TerrainField;
+
+    let terrain = TerrainField::generate_coastal_island(65, 65, 4.0, 2026).expect("island");
+    let sea_y = terrain.sea_level_y;
+    let mut rt = StageRuntime::new(DEFAULT_FIXED_DT);
+    rt.attach_open_world_terrain(
+        terrain,
+        vec![FoliageRule::meadow_grass_tuft()],
+        StreamingConfig::default(),
+        2026,
+    )
+    .expect("attach");
+    rt.populate_island_landmarks().expect("landmarks");
+    rt.spawn_player(
+        "player",
+        [0.0, 2.35, 0.0],
+        CharacterSettings::default(),
+        LocomotionConfig::default(),
+    );
+
+    // Cycle camera modes and verify geometry changes cleanly.
+    rt.set_camera_mode(CameraMode::FirstPerson);
+    let fp = rt.step_fixed(4);
+    assert_eq!(fp.camera_mode, Some(CameraMode::FirstPerson));
+    rt.set_camera_mode(CameraMode::AerialOverlook);
+    let aerial = rt.step_fixed(4);
+    assert_eq!(aerial.camera_mode, Some(CameraMode::AerialOverlook));
+    assert!(aerial.camera.eye[1] > fp.camera.eye[1] + 5.0);
+    rt.set_camera_mode(CameraMode::ThirdPerson);
+
+    // Warp directly to Harbor Pier and drop a wooden crate & heavy stone boulder over deep water.
+    let feet = rt.warp_to_landmark("harbor_pier").expect("warp");
+    assert!(
+        feet[2] > 20.0,
+        "expected warp onto harbor pier, got {feet:?}"
+    );
+
+    rt.spawn_dynamic_prop(
+        "float_crate",
+        DynamicPropShape::Box {
+            half_extents: [0.45, 0.45, 0.45],
+        },
+        [16.0, sea_y + 2.4, 34.0],
+        [0.62, 0.44, 0.26, 1.0],
+        "wood",
+    )
+    .expect("crate");
+    rt.spawn_dynamic_prop(
+        "sink_boulder",
+        DynamicPropShape::Sphere { radius: 0.45 },
+        [18.0, sea_y + 2.4, 34.0],
+        [0.52, 0.50, 0.48, 1.0],
+        "matte",
+    )
+    .expect("boulder");
+
+    let mut saw_splash = false;
+    for _ in 0..8 {
+        let rep = rt.step_fixed(60);
+        if rep.fired_audio.iter().any(|c| c.cue == "ow_water_splash") {
+            saw_splash = true;
+        }
+    }
+    assert!(saw_splash, "expected water entry splash audio cue");
+    let crate_y = rt
+        .stage()
+        .entity("float_crate")
+        .expect("crate entity")
+        .world_position()[1];
+    let boulder_y = rt
+        .stage()
+        .entity("sink_boulder")
+        .expect("boulder entity")
+        .world_position()[1];
+    assert!(
+        crate_y > sea_y - 0.55 && crate_y < sea_y + 0.65,
+        "expected wooden crate to float near sea level ({sea_y}), got {crate_y}"
+    );
+    assert!(
+        boulder_y < crate_y - 0.4,
+        "expected stone boulder ({boulder_y}) to sink deeper than floating wood crate ({crate_y})"
+    );
+}

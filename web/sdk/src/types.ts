@@ -854,6 +854,7 @@ export interface GanbateStageTickReport {
   };
   readonly physics_impacts?: number;
   readonly env?: GanbateWorldEnvironment;
+  readonly camera_mode?: 'third_person' | 'first_person' | 'aerial_overlook';
   readonly entities?: readonly GanbateStageEntitySnapshot[];
 }
 
@@ -1021,5 +1022,9 @@ export interface GanbateStageRuntime {
   exportWorldState(): string;
   /** Restores open-world sculpted terrain deltas, player pose, discovered landmarks, and atmosphere from JSON. */
   importWorldState(doc: Record<string, unknown> | string): number;
+  /** Switches the active open-world camera mode (`'third_person'`, `'first_person'`, `'aerial_overlook'`). */
+  setCameraMode(mode: 'third_person' | 'first_person' | 'aerial_overlook'): string;
+  /** Fast-travels the playable character to a landmark trigger (`id` or `'next'`), returning feet `[x, y, z]`. */
+  warpToLandmark(landmarkId: string): readonly [number, number, number];
   dispose(): void;
 }

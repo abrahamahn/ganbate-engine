@@ -337,6 +337,9 @@ pub fn report_to_json(report: &StageTickReport, entities: Option<&[&StageEntity]
     if let Some(env) = &report.env {
         map.insert("env".into(), env.to_json_value());
     }
+    if let Some(mode) = report.camera_mode {
+        map.insert("camera_mode".into(), Value::String(mode.as_str().into()));
+    }
     if let Some(list) = entities {
         map.insert(
             "entities".into(),

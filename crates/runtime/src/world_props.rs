@@ -242,13 +242,14 @@ pub fn populate_island_landmarks(
         "emissive",
     );
 
-    // 4b. Courtyard Waystone plinth along the northern promenade (`z = -5.8 m`)
+    // 4b. Courtyard Waystone plinth flanking the northern promenade (`x = 2.4, z = -5.8 m`)
+    let ws_x = 2.4;
     let ws_z = -5.8;
-    let ws_y = terrain.height_at(0.0, ws_z);
+    let ws_y = terrain.height_at(ws_x, ws_z);
     put(
         "courtyard_waystone_base",
         "Courtyard Waystone Plinth",
-        [0.0, ws_y + 0.55, ws_z],
+        [ws_x, ws_y + 0.55, ws_z],
         [0.0; 3],
         [0.72, 1.1, 0.72],
         "box",
@@ -258,7 +259,7 @@ pub fn populate_island_landmarks(
     put(
         "courtyard_waystone_orb",
         "Courtyard Waystone Beacon",
-        [0.0, ws_y + 1.38, ws_z],
+        [ws_x, ws_y + 1.38, ws_z],
         [0.0; 3],
         [0.32, 0.32, 0.32],
         "sphere",
@@ -272,8 +273,8 @@ pub fn populate_island_landmarks(
         TriggerVolume {
             id: "courtyard_waystone".into(),
             label: "Courtyard Waystone".into(),
-            center: [0.0, ws_y + 1.0, ws_z],
-            radius: 3.2,
+            center: [1.6, ws_y + 1.0, ws_z],
+            radius: 4.2,
             inside: false,
         },
         TriggerVolume {

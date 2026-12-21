@@ -32,14 +32,20 @@ pub fn register_open_world_soundscape(fx: &mut FxRuntime) {
     }
 }
 
-/// Registers built-in pure-Rust open-world VFX bursts (dust puffs, sculpt sparks, landmark shimmer).
+/// Registers built-in pure-Rust open-world VFX bursts (dust puffs, sculpt sparks, landmark shimmer,
+/// and water splash spray).
 pub fn register_open_world_vfx(fx: &mut FxRuntime) {
-    for asset in [dust_puff_vfx(), sculpt_sparks_vfx(), landmark_sparkle_vfx()] {
+    for asset in [
+        dust_puff_vfx(),
+        sculpt_sparks_vfx(),
+        landmark_sparkle_vfx(),
+        water_spray_vfx(),
+    ] {
         let _ = fx.register_vfx_asset(asset);
     }
 }
 
-fn open_world_recipes() -> [(&'static str, SynthRecipe); 9] {
+fn open_world_recipes() -> [(&'static str, SynthRecipe); 10] {
     [
         (
             "ow_footstep_grass",
@@ -312,6 +318,36 @@ fn open_world_recipes() -> [(&'static str, SynthRecipe); 9] {
                 ],
             },
         ),
+        (
+            "ow_water_splash",
+            SynthRecipe {
+                seed: 20270,
+                voices: vec![
+                    SynthVoice::Noise {
+                        at_s: 0.0,
+                        duration_s: 0.42,
+                        peak: 0.32,
+                        attack_s: 0.008,
+                        filter: SynthFilter::Bandpass,
+                        cutoff_hz: 1800.0,
+                        cutoff_end_hz: Some(520.0),
+                        q: 1.1,
+                        drive: None,
+                    },
+                    SynthVoice::Tone {
+                        wave: SynthWave::Sine,
+                        from_hz: 210.0,
+                        to_hz: Some(68.0),
+                        at_s: 0.0,
+                        duration_s: 0.18,
+                        peak: 0.24,
+                        attack_s: 0.003,
+                        cutoff_hz: Some(420.0),
+                        cutoff_end_hz: Some(140.0),
+                    },
+                ],
+            },
+        ),
     ]
 }
 
@@ -495,6 +531,64 @@ fn landmark_sparkle_vfx() -> VfxAsset {
                 ColorStop {
                     t: 1.0,
                     rgba: [0.96, 0.46, 0.22, 0.0],
+                },
+            ],
+        }],
+    }
+}
+
+fn water_spray_vfx() -> VfxAsset {
+    VfxAsset {
+        schema: VFX_SCHEMA.into(),
+        id: "ow_water_spray".into(),
+        name: "Water Splash Spray".into(),
+        seed: 4104,
+        duration_s: 1.15,
+        looping: false,
+        warmup_s: 0.0,
+        budget_max_particles: 72,
+        emitters: vec![EmitterSpec {
+            id: "splash_droplets".into(),
+            enabled: true,
+            blend_mode: BlendMode::Additive,
+            max_particles: 48,
+            spawn_rate: 0.0,
+            bursts: vec![Burst {
+                time_s: 0.0,
+                count: 28,
+            }],
+            lifetime_s: [0.45, 0.95],
+            shape: SpawnShape::Disc { radius: 0.55 },
+            offset: [0.0, 0.08, 0.0],
+            direction: [0.0, 1.0, 0.0],
+            speed: [2.2, 4.6],
+            gravity: [0.0, -8.8, 0.0],
+            drag: 0.45,
+            curl_noise: CurlNoiseSpec {
+                amplitude: 0.35,
+                frequency: 1.4,
+                scroll_speed: 0.8,
+            },
+            initial_rotation_deg: [-180.0, 180.0],
+            angular_velocity_deg: [-120.0, 120.0],
+            size_base: [0.08, 0.16],
+            size_over_life: vec![
+                ScalarPoint { t: 0.0, value: 0.7 },
+                ScalarPoint { t: 0.3, value: 1.2 },
+                ScalarPoint { t: 1.0, value: 0.0 },
+            ],
+            color_over_life: vec![
+                ColorStop {
+                    t: 0.0,
+                    rgba: [0.84, 0.96, 1.0, 0.92],
+                },
+                ColorStop {
+                    t: 0.5,
+                    rgba: [0.56, 0.86, 0.98, 0.68],
+                },
+                ColorStop {
+                    t: 1.0,
+                    rgba: [0.38, 0.72, 0.92, 0.0],
                 },
             ],
         }],

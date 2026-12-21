@@ -384,4 +384,6 @@ export interface GanbateWasmExports {
   ): number;
   ganbate_stage_export_world_state?(): number;
   ganbate_stage_import_world_state?(docPtr: number, docLen: number): number;
+  ganbate_stage_set_camera_mode?(modePtr: number, modeLen: number): number;
+  ganbate_stage_warp_to_landmark?(idPtr: number, idLen: number): number;
 }

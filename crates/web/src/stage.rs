@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use ganbate_engine::json::{self, Value};
 use ganbate_physics::character::CharacterSettings;
 use ganbate_runtime::animgraph::SpringChain;
+use ganbate_runtime::camera::CameraMode;
 use ganbate_runtime::character::LocomotionConfig;
 use ganbate_runtime::foliage::FoliageRule;
 use ganbate_runtime::input::Action;
@@ -1005,6 +1006,49 @@ pub unsafe extern "C" fn ganbate_stage_import_world_state(
         json::to_compact(&Value::Object(BTreeMap::from([(
             "applied_deltas".into(),
             Value::Number(deltas as f64),
+        )])))
+    })())
+}
+
+/// Switches the active open-world camera mode (`"third_person"`, `"first_person"`, `"aerial_overlook"`).
+///
+/// # Safety
+/// `mode_ptr` must address `mode_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_set_camera_mode(
+    mode_ptr: *const u8,
+    mode_len: usize,
+) -> u32 {
+    let raw = unsafe { bytes(mode_ptr, mode_len) };
+    keep_json((|| {
+        let name = utf8_str(raw, "camera mode")?;
+        let mode =
+            CameraMode::parse(name).ok_or_else(|| format!("unknown camera mode '{name}'"))?;
+        STAGE.with(|cell| cell.borrow_mut().set_camera_mode(mode));
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "camera_mode".into(),
+            Value::String(mode.as_str().into()),
+        )])))
+    })())
+}
+
+/// Fast-travels the playable character to a registered landmark trigger (`id` or `"next"`).
+///
+/// # Safety
+/// `id_ptr` must address `id_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_warp_to_landmark(id_ptr: *const u8, id_len: usize) -> u32 {
+    let raw = unsafe { bytes(id_ptr, id_len) };
+    keep_json((|| {
+        let id = utf8_str(raw, "landmark id")?;
+        let feet = STAGE.with(|cell| cell.borrow_mut().warp_to_landmark(id))?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "feet".into(),
+            Value::Array(
+                feet.into_iter()
+                    .map(|v| Value::Number(f64::from(v)))
+                    .collect(),
+            ),
         )])))
     })())
 }
