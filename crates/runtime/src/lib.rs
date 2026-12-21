@@ -468,6 +468,22 @@ impl StageRuntime {
         };
         let (count, triggers) = populate_island_landmarks(&mut self.stage, terrain);
         let ai_count = self.ai.populate_coastal_island(&mut self.stage, terrain);
+        if let Some(pier) = self.stage.entity("harbor_pier_deck")
+            && let Some(phys) = self.physics.as_mut()
+        {
+            let p = pier.world_position();
+            if let Ok(body) = phys.world.create_body(&BodyDesc {
+                kind: BodyKind::Static,
+                position: PhysVec3::new(p[0], p[1], p[2]),
+                ..BodyDesc::default()
+            }) {
+                let mut cdesc = ColliderDesc::new(Shape::Box {
+                    half_extents: PhysVec3::new(2.1, 0.14, 9.0),
+                });
+                cdesc.friction = 0.8;
+                let _ = phys.world.add_collider(body, &cdesc);
+            }
+        }
         self.triggers = triggers;
         self.discovered_landmarks.clear();
         self.ensure_world_audio();
@@ -696,8 +712,19 @@ impl StageRuntime {
 
         let terrain_h = |x: f32, z: f32| self.terrain.as_ref().map_or(0.0, |t| t.height_at(x, z));
         let sea_y = self.terrain.as_ref().map_or(0.0, |t| t.sea_level_y);
-        let (feet, yaw) = match target.id.as_str() {
-            "harbor_pier" => ([12.0, sea_y.max(0.0) + 1.05, 25.0], std::f32::consts::PI),
+        let (mut feet, yaw) = match target.id.as_str() {
+            "harbor_pier" => {
+                let deck = self
+                    .stage
+                    .entity("harbor_pier_deck")
+                    .map(|e| e.world_position())
+                    .unwrap_or([12.0, sea_y + 0.92, 34.0]);
+                // Stand on the outer half of the timber pier deck facing south (+Z) over the open lagoon.
+                (
+                    [deck[0], deck[1] + 0.2, deck[2] + 3.0],
+                    std::f32::consts::PI,
+                )
+            }
             "shrine_gate" => ([0.0, terrain_h(0.0, -9.2), -9.2], 0.0),
             "overlook_monolith" => ([-15.8, terrain_h(-15.8, -21.2), -21.2], -0.45),
             "courtyard_waystone" => ([0.0, terrain_h(0.0, -4.6), -4.6], 0.18),
@@ -710,11 +737,14 @@ impl StageRuntime {
                 0.0,
             ),
         };
+        // Never warp beneath the live terrain surface.
+        feet[1] = feet[1].max(terrain_h(feet[0], feet[2]) + 0.08);
         let Some(player) = self.player.as_mut() else {
             return Err("no player spawned".into());
         };
         let center_y = feet[1] + player.body.settings.half_height + player.body.settings.radius;
         player.body.position = PhysVec3::new(feet[0], center_y, feet[2]);
+        player.body.grounded = true;
         player.velocity = [0.0; 3];
         player.facing_yaw_rad = yaw;
         let tr = player.entity_transform();

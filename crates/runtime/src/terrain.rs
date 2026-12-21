@@ -108,16 +108,16 @@ impl TerrainField {
                 let macro_hills = fbm2d(wx * 0.0065, wz * 0.0065, seed, 4) * 26.0;
                 let ridge_detail = fbm2d(wx * 0.022, wz * 0.022, seed ^ 0x9e37_79b9, 3) * 4.2;
 
-                // Carve a calm southern harbor bay (+Z) and raise northern cliffs (-Z).
-                let bay_dist = ((wx - 18.0).powi(2) + (wz - island_radius * 0.42).powi(2)).sqrt();
-                let bay_cut = (1.0 - smoothstep(18.0, 75.0, bay_dist)) * 6.5;
+                // Carve a calm southern harbor lagoon (+Z, centered around x=12, z=44) and raise northern cliffs (-Z).
+                let bay_dist = ((wx - 12.0).powi(2) + (wz - 48.0).powi(2)).sqrt();
+                let bay_cut = (1.0 - smoothstep(14.0, 48.0, bay_dist)) * 12.5;
                 let north_ridge = smoothstep(-10.0, -island_radius * 0.55, wz) * 14.0;
 
                 let raw_h =
                     -3.8 + radial * (5.2 + macro_hills + ridge_detail + north_ridge) - bay_cut;
 
                 // Blend a clean, level stone courtyard plateau (`y = 2.0 m`, radius `18 m`) at origin.
-                let courtyard_blend = 1.0 - smoothstep(14.0, 32.0, dist);
+                let courtyard_blend = 1.0 - smoothstep(14.0, 26.0, dist);
                 let h = raw_h * (1.0 - courtyard_blend) + 2.0 * courtyard_blend;
 
                 field.heights[(j * columns + i) as usize] = h;

@@ -178,26 +178,37 @@ pub fn populate_island_landmarks(
         );
     }
 
-    // 3. Southern Harbor Timber Pier extending out over the lagoon (+Z)
+    // 3. Southern Harbor Timber Pier extending from the sandy shoreline out over the deep lagoon (+Z)
     let pier_x = 12.0;
-    let pier_y = (terrain.sea_level_y + 0.85).max(0.85);
+    let pier_y = (terrain.sea_level_y + 0.92).max(0.92);
+    let mut shore_z = 26.0f32;
+    let mut z_scan = 18.0f32;
+    while z_scan <= 56.0 {
+        if terrain.height_at(pier_x, z_scan) <= terrain.sea_level_y + 0.45 {
+            shore_z = z_scan;
+            break;
+        }
+        z_scan += 1.0;
+    }
+    let pier_center_z = shore_z + 8.5;
     let timber = [0.42, 0.29, 0.18, 1.0];
     put(
         "harbor_pier_deck",
         "Harbor Pier Deck",
-        [pier_x, pier_y, 29.0],
+        [pier_x, pier_y, pier_center_z],
         [0.0; 3],
         [4.2, 0.28, 18.0],
         "box",
         timber,
         "wood",
     );
-    for (i, pz) in [22.0f32, 29.0, 36.5].iter().enumerate() {
+    for (i, dz) in [-6.5f32, 0.0, 7.0].iter().enumerate() {
+        let pz = pier_center_z + *dz;
         for (side, dx) in [("l", -1.85f32), ("r", 1.85f32)] {
             put(
                 &format!("harbor_post_{i}_{side}"),
                 "Harbor Pier Post",
-                [pier_x + dx, pier_y - 2.2, *pz],
+                [pier_x + dx, pier_y - 2.2, pz],
                 [0.0; 3],
                 [0.24, 3.3, 0.24],
                 "cylinder",
@@ -209,7 +220,7 @@ pub fn populate_island_landmarks(
     put(
         "harbor_beacon_lamp",
         "Harbor Beacon",
-        [pier_x + 1.85, pier_y + 1.35, 36.5],
+        [pier_x + 1.85, pier_y + 1.35, pier_center_z + 7.5],
         [0.0; 3],
         [0.34, 0.34, 0.34],
         "sphere",
@@ -287,8 +298,8 @@ pub fn populate_island_landmarks(
         TriggerVolume {
             id: "harbor_pier".into(),
             label: "Harbor Pier".into(),
-            center: [pier_x, pier_y + 0.5, 29.0],
-            radius: 6.0,
+            center: [pier_x, pier_y + 0.8, pier_center_z],
+            radius: 6.5,
             inside: false,
         },
         TriggerVolume {

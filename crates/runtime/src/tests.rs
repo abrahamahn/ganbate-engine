@@ -798,11 +798,24 @@ fn open_world_water_buoyancy_camera_modes_and_landmark_warp() {
     assert!(aerial.camera.eye[1] > fp.camera.eye[1] + 5.0);
     rt.set_camera_mode(CameraMode::ThirdPerson);
 
-    // Warp directly to Harbor Pier and drop a wooden crate & heavy stone boulder over deep water.
+    // Warp directly to Harbor Pier: verify pier stands over deep lagoon AND player settles grounded on the pier deck!
     let feet = rt.warp_to_landmark("harbor_pier").expect("warp");
     assert!(
         feet[2] > 20.0,
         "expected warp onto harbor pier, got {feet:?}"
+    );
+    let settled = rt.step_fixed(40);
+    let ch = settled.character.expect("character after harbor pier warp");
+    assert!(
+        ch.grounded,
+        "expected player grounded on harbor pier static collider, got feet={:?}",
+        ch.feet_position
+    );
+    let water_z = feet[2] + 7.5;
+    let seabed = rt.terrain().expect("terrain").height_at(feet[0], water_z);
+    assert!(
+        seabed < sea_y - 0.8,
+        "expected deep harbor lagoon ahead of pier (z={water_z}), got seabed={seabed}"
     );
 
     rt.spawn_dynamic_prop(
@@ -810,7 +823,7 @@ fn open_world_water_buoyancy_camera_modes_and_landmark_warp() {
         DynamicPropShape::Box {
             half_extents: [0.45, 0.45, 0.45],
         },
-        [16.0, sea_y + 2.4, 34.0],
+        [feet[0], sea_y + 2.4, water_z],
         [0.62, 0.44, 0.26, 1.0],
         "wood",
     )
@@ -818,7 +831,7 @@ fn open_world_water_buoyancy_camera_modes_and_landmark_warp() {
     rt.spawn_dynamic_prop(
         "sink_boulder",
         DynamicPropShape::Sphere { radius: 0.45 },
-        [18.0, sea_y + 2.4, 34.0],
+        [feet[0] + 2.0, sea_y + 2.4, water_z],
         [0.52, 0.50, 0.48, 1.0],
         "matte",
     )
