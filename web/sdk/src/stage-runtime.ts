@@ -62,6 +62,7 @@ export function stageCalls(
     | 'ganbate_stage_import_world_state'
     | 'ganbate_stage_set_camera_mode'
     | 'ganbate_stage_warp_to_landmark'
+    | 'ganbate_stage_guide_to_landmark'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -524,6 +525,16 @@ export function stageCalls(
         'stage.warpToLandmark',
       );
       return res.feet;
+    },
+    guideToLandmark(landmarkId = 'next') {
+      const fn = reqExport(x.ganbate_stage_guide_to_landmark, 'ganbate_stage_guide_to_landmark');
+      const idB = encoder.encode(landmarkId);
+      const [idP] = scratch.place(idB);
+      return readJson<{
+        readonly waypoints: readonly (readonly [number, number, number])[];
+        readonly total_length_m: number;
+        readonly nodes_expanded: number;
+      }>(fn(idP, idB.byteLength), 'stage.guideToLandmark');
     },
     dispose() {
       scratch.free();

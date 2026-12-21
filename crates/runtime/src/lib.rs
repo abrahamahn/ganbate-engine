@@ -24,6 +24,7 @@ pub mod fx;
 pub mod game_stage;
 pub mod input;
 pub mod math;
+pub mod navigation;
 pub mod playback;
 pub mod snapshot;
 pub mod stage;
@@ -167,6 +168,7 @@ pub struct StageRuntime {
     world_vfx_seq: u64,
     env: WorldEnvironment,
     ai: WorldAiSystem,
+    active_guide_markers: usize,
 }
 
 impl Default for StageRuntime {
@@ -219,6 +221,7 @@ impl StageRuntime {
             world_vfx_seq: 1,
             env: WorldEnvironment::default(),
             ai: WorldAiSystem::new(),
+            active_guide_markers: 0,
         }
     }
 
@@ -775,6 +778,65 @@ impl StageRuntime {
         );
         self.stage.recompute_world_matrices();
         Ok(feet)
+    }
+
+    /// Computes a slope- and water-aware A* path over [`TerrainField`] from the player to a
+    /// landmark (`id` or `"next"` for nearest undiscovered) and populates luminous guide beacons
+    /// along the route in [`StageWorld`].
+    pub fn guide_to_landmark(&mut self, landmark_id: &str) -> Result<navigation::NavPath, String> {
+        let Some(terrain) = self.terrain.as_ref() else {
+            return Err("no open-world terrain attached".into());
+        };
+        let origin = self.last_character.map(|c| c.feet_position).unwrap_or([
+            0.0,
+            terrain.height_at(0.0, 0.0),
+            0.0,
+        ]);
+        let target = if landmark_id == "next" {
+            self.triggers
+                .iter()
+                .filter(|t| !self.discovered_landmarks.contains(&t.id))
+                .min_by(|a, b| {
+                    let da = (a.center[0] - origin[0]).hypot(a.center[2] - origin[2]);
+                    let db = (b.center[0] - origin[0]).hypot(b.center[2] - origin[2]);
+                    da.total_cmp(&db)
+                })
+                .or_else(|| self.triggers.first())
+                .cloned()
+        } else {
+            self.triggers.iter().find(|t| t.id == landmark_id).cloned()
+        }
+        .ok_or_else(|| format!("unknown landmark '{landmark_id}'"))?;
+
+        let path = navigation::find_terrain_path(
+            terrain,
+            origin,
+            target.center,
+            navigation::NavConfig::default(),
+        )?;
+        let markers = navigation::sample_trail_markers(terrain, &path, 14);
+        for i in 0..self.active_guide_markers {
+            self.despawn(&format!("nav_guide_{i}"));
+        }
+        for (i, pos) in markers.iter().enumerate() {
+            self.stage.upsert_entity(
+                format!("nav_guide_{i}"),
+                "Nav Guide Beacon",
+                None,
+                LocalTransform {
+                    translation: *pos,
+                    rotation_deg: [0.0; 3],
+                    scale: [0.22, 0.22, 0.22],
+                },
+                make_primitive_component("sphere", [0.35, 0.94, 1.0, 1.0], "emissive"),
+            );
+        }
+        self.active_guide_markers = markers.len();
+        self.ensure_world_audio();
+        self.fx
+            .trigger_audio_cue("sfx", "landmark_chime", -7.0, 4.0, Some(origin));
+        self.stage.recompute_world_matrices();
+        Ok(path)
     }
 
     pub fn set_action(&mut self, action: Action, pressed: bool) {

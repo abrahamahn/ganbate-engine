@@ -1052,3 +1052,40 @@ pub unsafe extern "C" fn ganbate_stage_warp_to_landmark(id_ptr: *const u8, id_le
         )])))
     })())
 }
+
+/// Computes an A* terrain path from the player to a landmark (`id` or `"next"`) and places
+/// luminous guide beacons along the smoothed route in `StageWorld`.
+///
+/// # Safety
+/// `id_ptr` must address `id_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_guide_to_landmark(id_ptr: *const u8, id_len: usize) -> u32 {
+    let raw = unsafe { bytes(id_ptr, id_len) };
+    keep_json((|| {
+        let id = utf8_str(raw, "landmark id")?;
+        let path = STAGE.with(|cell| cell.borrow_mut().guide_to_landmark(id))?;
+        let waypoints = Value::Array(
+            path.waypoints
+                .iter()
+                .map(|p| {
+                    Value::Array(vec![
+                        Value::Number(f64::from(p[0])),
+                        Value::Number(f64::from(p[1])),
+                        Value::Number(f64::from(p[2])),
+                    ])
+                })
+                .collect(),
+        );
+        json::to_compact(&Value::Object(BTreeMap::from([
+            ("waypoints".into(), waypoints),
+            (
+                "total_length_m".into(),
+                Value::Number(f64::from(path.total_length_m)),
+            ),
+            (
+                "nodes_expanded".into(),
+                Value::Number(path.nodes_expanded as f64),
+            ),
+        ])))
+    })())
+}

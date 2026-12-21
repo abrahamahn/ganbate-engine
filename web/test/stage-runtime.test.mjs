@@ -445,6 +445,10 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     assert.equal(stage.setCameraMode('third_person'), 'third_person');
     const warpedFeet = stage.warpToLandmark('harbor_pier');
     assert.ok(warpedFeet[2] > 20, `expected harbor pier warp Z>20, got ${warpedFeet[2]}`);
+
+    // Pure-Rust slope/water-aware A* terrain pathfinding & luminous guide beacons via WASM.
+    const guide = stage.guideToLandmark('overlook_monolith');
+    assert.ok(guide.waypoints.length >= 2 && guide.total_length_m > 20 && guide.nodes_expanded >= 5);
   } finally {
     stage.dispose();
   }

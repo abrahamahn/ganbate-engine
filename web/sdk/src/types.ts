@@ -1026,5 +1026,11 @@ export interface GanbateStageRuntime {
   setCameraMode(mode: 'third_person' | 'first_person' | 'aerial_overlook'): string;
   /** Fast-travels the playable character to a landmark trigger (`id` or `'next'`), returning feet `[x, y, z]`. */
   warpToLandmark(landmarkId: string): readonly [number, number, number];
+  /** Computes a slope/water-aware A* terrain path to a landmark (`id` or `'next'`) and places guide beacons. */
+  guideToLandmark(landmarkId?: string): {
+    readonly waypoints: readonly (readonly [number, number, number])[];
+    readonly total_length_m: number;
+    readonly nodes_expanded: number;
+  };
   dispose(): void;
 }
