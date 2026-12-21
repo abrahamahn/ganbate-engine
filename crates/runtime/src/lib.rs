@@ -51,7 +51,7 @@ use ganbate_vfx::{VfxAsset, VfxStats};
 
 use crate::anchor::{AnchorRegistry, ProjectedAnchor};
 use crate::animgraph::{AnimGraphConfig, AnimGraphOutput, AnimGraphRuntime};
-use crate::camera::{CameraMode, SpringArmCamera};
+use crate::camera::{CameraFlight, CameraFlightStop, CameraMode, SpringArmCamera};
 use crate::character::{CharacterSnapshot, LocomotionConfig, PlayerController};
 use crate::foliage::FoliageRule;
 use crate::fx::{DispatchedAudioCue, DispatchedVfxBurst, FxRuntime, WorldParticle};
@@ -169,6 +169,7 @@ pub struct StageRuntime {
     env: WorldEnvironment,
     ai: WorldAiSystem,
     active_guide_markers: usize,
+    camera_flight: Option<CameraFlight>,
 }
 
 impl Default for StageRuntime {
@@ -222,6 +223,7 @@ impl StageRuntime {
             env: WorldEnvironment::default(),
             ai: WorldAiSystem::new(),
             active_guide_markers: 0,
+            camera_flight: None,
         }
     }
 
@@ -839,6 +841,59 @@ impl StageRuntime {
         Ok(path)
     }
 
+    /// Starts a timed smooth Catmull-Rom camera flight across explicit keyframe stops.
+    pub fn start_camera_flight(&mut self, stops: Vec<CameraFlightStop>, duration_s: f32) {
+        if stops.len() >= 2 {
+            self.camera_flight = Some(CameraFlight::new(stops, duration_s));
+        }
+    }
+
+    /// Launches a smooth cinematic aerial flyover across all registered island landmarks and
+    /// returns gracefully to the current camera pose. Any movement/look input cancels it cleanly.
+    pub fn start_landmark_camera_tour(&mut self, duration_s: f32) -> Result<usize, String> {
+        if self.triggers.is_empty() {
+            return Err("no landmarks registered for camera tour".into());
+        }
+        let start_stop = CameraFlightStop {
+            eye: self.camera.eye,
+            target: self.camera.target,
+            fov_y_deg: self.camera.fov_y_deg,
+        };
+        let mut stops = Vec::with_capacity(self.triggers.len() + 2);
+        stops.push(start_stop);
+        for (idx, trig) in self.triggers.iter().enumerate() {
+            let angle = (idx as f32) * 1.45 + 0.55;
+            let (sa, ca) = angle.sin_cos();
+            let radius = 15.0;
+            let eye_x = trig.center[0] + ca * radius;
+            let eye_z = trig.center[2] + sa * radius;
+            let ground_h = self
+                .terrain
+                .as_ref()
+                .map_or(0.0, |t| t.height_at(eye_x, eye_z));
+            let eye_y = trig.center[1].max(ground_h) + 9.5;
+            stops.push(CameraFlightStop {
+                eye: [eye_x, eye_y, eye_z],
+                target: [trig.center[0], trig.center[1] + 1.4, trig.center[2]],
+                fov_y_deg: 48.0,
+            });
+        }
+        stops.push(start_stop);
+        let count = stops.len();
+        self.camera_flight = Some(CameraFlight::new(stops, duration_s.clamp(1.5, 60.0)));
+        Ok(count)
+    }
+
+    /// Cancels any active cinematic camera flight immediately.
+    pub fn cancel_camera_flight(&mut self) {
+        self.camera_flight = None;
+    }
+
+    /// Whether a cinematic camera flight is currently driving the active camera.
+    pub fn is_camera_flight_active(&self) -> bool {
+        self.camera_flight.as_ref().is_some_and(|f| !f.is_finished())
+    }
+
     pub fn set_action(&mut self, action: Action, pressed: bool) {
         self.input.set_action(action, pressed);
     }
@@ -1243,8 +1298,9 @@ impl StageRuntime {
                     let Some(mass) = phys.world.mass(body_id) else {
                         continue;
                     };
+                    let wave_amp = self.env.wave_amplitude();
                     let wave_y = sea_y
-                        + 0.05
+                        + wave_amp
                             * (sim_t * 2.1 + iso.position.x * 0.35 + iso.position.z * 0.25).sin();
                     let half_h = (visual_scale[1] * 0.5).max(0.15);
                     let sub =
@@ -1354,11 +1410,31 @@ impl StageRuntime {
 
         // 2b. Step playable character controller, animation graph & spring-arm collision camera.
         let input_tick: InputState = self.input.sample_tick();
+        if self.camera_flight.is_some()
+            && (input_tick.move_x.abs() > 0.05
+                || input_tick.move_z.abs() > 0.05
+                || input_tick.look_yaw_delta.abs() > 0.005
+                || input_tick.look_pitch_delta.abs() > 0.005
+                || input_tick.jump_just_pressed)
+        {
+            self.camera_flight = None;
+        }
+        let mut flight_drove_camera = false;
+        if let Some(flight) = &mut self.camera_flight {
+            if let Some(cam) = flight.step(dt, self.camera.aspect) {
+                self.camera = cam;
+                flight_drove_camera = true;
+            }
+            if flight.is_finished() {
+                self.camera_flight = None;
+            }
+        }
         if let Some(arm) = &mut self.spring_arm {
             arm.apply_look_delta(input_tick.look_yaw_delta, input_tick.look_pitch_delta);
         }
         let cam_yaw = self.spring_arm.as_ref().map_or(0.0, |a| a.yaw_rad);
         let terrain_ref = self.terrain.as_ref();
+        let wind_accel = self.env.wind_acceleration(sim_t);
         if let Some(player) = &mut self.player {
             let phys_world = self.physics.as_mut().map(|p| &mut p.world);
             let snap = player.step(dt, input_tick, cam_yaw, phys_world, |x, z| {
@@ -1367,8 +1443,11 @@ impl StageRuntime {
             let tr = player.entity_transform();
             let ent_id = player.entity_id.clone();
             self.stage.set_local_transform(&ent_id, tr);
-            let anim_out = self.anim_graph.step(dt, &snap);
-            if !sequence_drove_camera && let Some(arm) = &mut self.spring_arm {
+            let anim_out = self.anim_graph.step_with_wind(dt, &snap, wind_accel);
+            if !sequence_drove_camera
+                && !flight_drove_camera
+                && let Some(arm) = &mut self.spring_arm
+            {
                 let phys_ref = self.physics.as_ref().map(|p| &p.world);
                 self.camera = arm.step(dt, snap.feet_position, phys_ref, |x, z| {
                     terrain_ref.map_or(0.0, |t| t.height_at(x, z))

@@ -1032,5 +1032,23 @@ export interface GanbateStageRuntime {
     readonly total_length_m: number;
     readonly nodes_expanded: number;
   };
+  /** Launches a smooth multi-stop cinematic aerial camera tour over all island landmarks. */
+  startCameraTour(durationS?: number): { readonly stops: number; readonly active: boolean };
+  /** Cancels any active cinematic camera flight immediately. */
+  cancelCameraFlight(): void;
+  /** Evaluates a pure-Rust Catmull-Rom camera rail across keyframe stops at `progress` in `[0, 1]`. */
+  evalCameraPath(
+    stops: readonly {
+      readonly eye: readonly [number, number, number];
+      readonly target: readonly [number, number, number];
+      readonly fov_y_deg?: number;
+    }[],
+    progress: number,
+    aspect?: number,
+  ): {
+    readonly eye: readonly [number, number, number];
+    readonly target: readonly [number, number, number];
+    readonly fov_y_deg: number;
+  };
   dispose(): void;
 }

@@ -387,4 +387,12 @@ export interface GanbateWasmExports {
   ganbate_stage_set_camera_mode?(modePtr: number, modeLen: number): number;
   ganbate_stage_warp_to_landmark?(idPtr: number, idLen: number): number;
   ganbate_stage_guide_to_landmark?(idPtr: number, idLen: number): number;
+  ganbate_stage_start_camera_tour?(durationS: number): number;
+  ganbate_stage_cancel_camera_flight?(): number;
+  ganbate_stage_eval_camera_path?(
+    stopsPtr: number,
+    stopsLen: number,
+    progress: number,
+    aspect: number,
+  ): number;
 }

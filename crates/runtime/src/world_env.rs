@@ -82,6 +82,44 @@ impl WorldEnvironment {
         Ok(())
     }
 
+    /// Base wind speed (m/s) associated with the active weather preset.
+    pub fn wind_speed_ms(&self) -> f32 {
+        match self.weather.as_str() {
+            "clear" => 1.2,
+            "petals" => 2.8,
+            "cloudy" => 2.2,
+            "mist" => 1.6,
+            "overcast" => 3.6,
+            "rain" => 6.4,
+            "storm" => 11.5,
+            _ => 1.8,
+        }
+    }
+
+    /// Deterministic physical wind acceleration vector (`m/s^2`) with gentle gust modulation for
+    /// Verlet cloth/scarf and foliage coupling.
+    pub fn wind_acceleration(&self, sim_time_s: f32) -> Vec3 {
+        let base = self.wind_speed_ms();
+        let gust = 1.0
+            + 0.28 * (sim_time_s * 1.15).sin()
+            + 0.14 * (sim_time_s * 2.73 + 0.8).cos();
+        let mag = base * gust;
+        // Predominantly coastal breeze from SW (+X, -Z) with subtle vertical turbulence.
+        let dir_angle = 0.42 + 0.18 * (sim_time_s * 0.37).sin();
+        let (sa, ca) = dir_angle.sin_cos();
+        [mag * ca, (sim_time_s * 3.1).sin() * base * 0.08, -mag * sa]
+    }
+
+    /// Surface wave vertical amplitude (`m`) driven by the active weather preset.
+    pub fn wave_amplitude(&self) -> f32 {
+        match self.weather.as_str() {
+            "storm" => 0.18,
+            "rain" => 0.11,
+            "overcast" => 0.08,
+            _ => 0.05,
+        }
+    }
+
     pub fn to_json_value(&self) -> Value {
         let mut map = BTreeMap::new();
         map.insert(
@@ -94,6 +132,10 @@ impl WorldEnvironment {
         );
         map.insert("weather".into(), Value::String(self.weather.clone()));
         map.insert("petals".into(), Value::Number(f64::from(self.petals)));
+        map.insert(
+            "wind_speed_ms".into(),
+            Value::Number(f64::from(self.wind_speed_ms())),
+        );
         Value::Object(map)
     }
 }

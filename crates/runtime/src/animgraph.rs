@@ -175,6 +175,11 @@ impl SpringChain {
     }
 
     pub fn step(&mut self, dt: f32, anchor_world: Vec3) {
+        self.step_with_force(dt, anchor_world, [0.0; 3]);
+    }
+
+    /// Steps the Verlet spring chain with an additional world-space acceleration (e.g. weather wind).
+    pub fn step_with_force(&mut self, dt: f32, anchor_world: Vec3, external_accel: Vec3) {
         if !dt.is_finite() || dt <= 0.0 || self.nodes.is_empty() {
             return;
         }
@@ -189,13 +194,16 @@ impl SpringChain {
             let next = [
                 node.position[0]
                     + vel[0] * retain
-                    + (self.gravity[0] + spring_force[0] * self.stiffness) * dt_sq,
+                    + (self.gravity[0] + external_accel[0] + spring_force[0] * self.stiffness)
+                        * dt_sq,
                 node.position[1]
                     + vel[1] * retain
-                    + (self.gravity[1] + spring_force[1] * self.stiffness) * dt_sq,
+                    + (self.gravity[1] + external_accel[1] + spring_force[1] * self.stiffness)
+                        * dt_sq,
                 node.position[2]
                     + vel[2] * retain
-                    + (self.gravity[2] + spring_force[2] * self.stiffness) * dt_sq,
+                    + (self.gravity[2] + external_accel[2] + spring_force[2] * self.stiffness)
+                        * dt_sq,
             ];
             // Distance constraint back to parent bone preserves exact bone length.
             let dir = normalize3(sub3(next, parent_pos));
@@ -263,6 +271,15 @@ impl AnimGraphRuntime {
     }
 
     pub fn step(&mut self, dt: f32, ch: &CharacterSnapshot) -> AnimGraphOutput {
+        self.step_with_wind(dt, ch, [0.0; 3])
+    }
+
+    pub fn step_with_wind(
+        &mut self,
+        dt: f32,
+        ch: &CharacterSnapshot,
+        wind_accel: Vec3,
+    ) -> AnimGraphOutput {
         let desired = if !ch.grounded {
             LocomotionState::Airborne
         } else if ch.crouching {
@@ -339,7 +356,7 @@ impl AnimGraphRuntime {
 
         let mut spring_tips = Vec::with_capacity(self.springs.len());
         for chain in &mut self.springs {
-            chain.step(dt, head_pos);
+            chain.step_with_force(dt, head_pos, wind_accel);
             spring_tips.push((chain.id.clone(), chain.tip_position()));
         }
 

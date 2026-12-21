@@ -209,3 +209,109 @@ impl SpringArmCamera {
         }
     }
 }
+
+/// One camera keyframe stop along a multi-stop cinematic camera rail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraFlightStop {
+    pub eye: Vec3,
+    pub target: Vec3,
+    pub fov_y_deg: f32,
+}
+
+fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+}
+
+fn catmull_rom3(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+    [
+        catmull_rom(p0[0], p1[0], p2[0], p3[0], t),
+        catmull_rom(p0[1], p1[1], p2[1], p3[1], t),
+        catmull_rom(p0[2], p1[2], p2[2], p3[2], t),
+    ]
+}
+
+/// Evaluates a C1-smooth Catmull-Rom spline camera path across `stops` at normalized `progress`
+/// in `[0.0, 1.0]`. Deterministic across native and WASM targets.
+pub fn interpolate_camera_path(
+    stops: &[CameraFlightStop],
+    progress: f32,
+    aspect: f32,
+) -> Option<CameraFrame> {
+    if stops.is_empty() {
+        return None;
+    }
+    let u = progress.clamp(0.0, 1.0);
+    // Smoothstep timing curve for gentle departure and arrival easing.
+    let eased = u * u * (3.0 - 2.0 * u);
+    let safe_aspect = if aspect.is_finite() && aspect > 0.1 {
+        aspect
+    } else {
+        16.0 / 9.0
+    };
+    if stops.len() == 1 {
+        let s = stops[0];
+        return Some(CameraFrame {
+            eye: s.eye,
+            target: s.target,
+            up: [0.0, 1.0, 0.0],
+            fov_y_deg: s.fov_y_deg,
+            aspect: safe_aspect,
+            near: 0.1,
+            far: 800.0,
+        });
+    }
+    let segments = (stops.len() - 1) as f32;
+    let scaled = eased * segments;
+    let idx = (scaled.floor() as usize).min(stops.len() - 2);
+    let local_t = (scaled - idx as f32).clamp(0.0, 1.0);
+    let p0 = stops[idx.saturating_sub(1)];
+    let p1 = stops[idx];
+    let p2 = stops[idx + 1];
+    let p3 = stops[(idx + 2).min(stops.len() - 1)];
+    Some(CameraFrame {
+        eye: catmull_rom3(p0.eye, p1.eye, p2.eye, p3.eye, local_t),
+        target: catmull_rom3(p0.target, p1.target, p2.target, p3.target, local_t),
+        up: [0.0, 1.0, 0.0],
+        fov_y_deg: catmull_rom(p0.fov_y_deg, p1.fov_y_deg, p2.fov_y_deg, p3.fov_y_deg, local_t)
+            .clamp(15.0, 110.0),
+        aspect: safe_aspect,
+        near: 0.1,
+        far: 800.0,
+    })
+}
+
+/// Active timed multi-stop camera flight driven on the unified 160 Hz runtime clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraFlight {
+    pub stops: Vec<CameraFlightStop>,
+    pub duration_s: f32,
+    pub elapsed_s: f32,
+}
+
+impl CameraFlight {
+    pub fn new(stops: Vec<CameraFlightStop>, duration_s: f32) -> Self {
+        Self {
+            stops,
+            duration_s: duration_s.max(0.05),
+            elapsed_s: 0.0,
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.stops.len() < 2 || self.elapsed_s >= self.duration_s
+    }
+
+    pub fn step(&mut self, dt: f32, aspect: f32) -> Option<CameraFrame> {
+        if self.stops.is_empty() {
+            return None;
+        }
+        self.elapsed_s = (self.elapsed_s + dt.max(0.0)).min(self.duration_s);
+        let progress = (self.elapsed_s / self.duration_s).clamp(0.0, 1.0);
+        interpolate_camera_path(&self.stops, progress, aspect)
+    }
+}

@@ -63,6 +63,9 @@ export function stageCalls(
     | 'ganbate_stage_set_camera_mode'
     | 'ganbate_stage_warp_to_landmark'
     | 'ganbate_stage_guide_to_landmark'
+    | 'ganbate_stage_start_camera_tour'
+    | 'ganbate_stage_cancel_camera_flight'
+    | 'ganbate_stage_eval_camera_path'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -535,6 +538,30 @@ export function stageCalls(
         readonly total_length_m: number;
         readonly nodes_expanded: number;
       }>(fn(idP, idB.byteLength), 'stage.guideToLandmark');
+    },
+    startCameraTour(durationS = 14) {
+      const fn = reqExport(x.ganbate_stage_start_camera_tour, 'ganbate_stage_start_camera_tour');
+      return readJson<{ readonly stops: number; readonly active: boolean }>(
+        fn(durationS),
+        'stage.startCameraTour',
+      );
+    },
+    cancelCameraFlight() {
+      const fn = reqExport(
+        x.ganbate_stage_cancel_camera_flight,
+        'ganbate_stage_cancel_camera_flight',
+      );
+      readJson(fn(), 'stage.cancelCameraFlight');
+    },
+    evalCameraPath(stops, progress, aspect = 16 / 9) {
+      const fn = reqExport(x.ganbate_stage_eval_camera_path, 'ganbate_stage_eval_camera_path');
+      const stopsB = encoder.encode(JSON.stringify(stops));
+      const [stopsP] = scratch.place(stopsB);
+      return readJson<{
+        readonly eye: readonly [number, number, number];
+        readonly target: readonly [number, number, number];
+        readonly fov_y_deg: number;
+      }>(fn(stopsP, stopsB.byteLength, progress, aspect), 'stage.evalCameraPath');
     },
     dispose() {
       scratch.free();

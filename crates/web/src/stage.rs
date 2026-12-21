@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use ganbate_engine::json::{self, Value};
 use ganbate_physics::character::CharacterSettings;
 use ganbate_runtime::animgraph::SpringChain;
-use ganbate_runtime::camera::CameraMode;
+use ganbate_runtime::camera::{CameraFlightStop, CameraMode, interpolate_camera_path};
 use ganbate_runtime::character::LocomotionConfig;
 use ganbate_runtime::foliage::FoliageRule;
 use ganbate_runtime::input::Action;
@@ -1086,6 +1086,82 @@ pub unsafe extern "C" fn ganbate_stage_guide_to_landmark(id_ptr: *const u8, id_l
                 "nodes_expanded".into(),
                 Value::Number(path.nodes_expanded as f64),
             ),
+        ])))
+    })())
+}
+
+/// Launches a smooth multi-stop cinematic aerial camera tour over all registered island landmarks.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_start_camera_tour(duration_s: f32) -> u32 {
+    keep_json((|| {
+        let stops = STAGE.with(|cell| cell.borrow_mut().start_landmark_camera_tour(duration_s))?;
+        json::to_compact(&Value::Object(BTreeMap::from([
+            ("stops".into(), Value::Number(stops as f64)),
+            ("active".into(), Value::Bool(true)),
+        ])))
+    })())
+}
+
+/// Cancels any active cinematic camera flight immediately.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_cancel_camera_flight() -> u32 {
+    STAGE.with(|cell| cell.borrow_mut().cancel_camera_flight());
+    keep_ok(Value::Object(BTreeMap::from([(
+        "ok".into(),
+        Value::Bool(true),
+    )])))
+}
+
+/// Evaluates a pure-Rust C1-smooth Catmull-Rom camera rail over JSON keyframe stops
+/// (`[{"eye":[x,y,z],"target":[x,y,z],"fov_y_deg":46}, ...]`) at normalized `progress` in `[0,1]`.
+///
+/// # Safety
+/// `stops_ptr` must address `stops_len` readable UTF-8 JSON bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_eval_camera_path(
+    stops_ptr: *const u8,
+    stops_len: usize,
+    progress: f32,
+    aspect: f32,
+) -> u32 {
+    let raw = unsafe { bytes(stops_ptr, stops_len) };
+    keep_json((|| {
+        let parsed = json::parse(raw)?;
+        let arr = parsed.array()?;
+        let mut stops = Vec::with_capacity(arr.len());
+        for item in arr {
+            let eye_arr = item.get("eye").ok_or("missing eye")?.array()?;
+            let tgt_arr = item.get("target").ok_or("missing target")?.array()?;
+            if eye_arr.len() != 3 || tgt_arr.len() != 3 {
+                return Err("camera stop eye and target must be 3-element arrays".into());
+            }
+            let fov = item
+                .get("fov_y_deg")
+                .and_then(|v| v.float().ok())
+                .unwrap_or(46.0);
+            stops.push(CameraFlightStop {
+                eye: [eye_arr[0].float()?, eye_arr[1].float()?, eye_arr[2].float()?],
+                target: [tgt_arr[0].float()?, tgt_arr[1].float()?, tgt_arr[2].float()?],
+                fov_y_deg: fov,
+            });
+        }
+        let cam = interpolate_camera_path(&stops, progress, aspect)
+            .ok_or("camera path requires at least one stop")?;
+        json::to_compact(&Value::Object(BTreeMap::from([
+            (
+                "eye".into(),
+                Value::Array(cam.eye.into_iter().map(|v| Value::Number(f64::from(v))).collect()),
+            ),
+            (
+                "target".into(),
+                Value::Array(
+                    cam.target
+                        .into_iter()
+                        .map(|v| Value::Number(f64::from(v)))
+                        .collect(),
+                ),
+            ),
+            ("fov_y_deg".into(), Value::Number(f64::from(cam.fov_y_deg))),
         ])))
     })())
 }

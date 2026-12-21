@@ -864,3 +864,99 @@ fn open_world_water_buoyancy_camera_modes_and_landmark_warp() {
         "expected stone boulder ({boulder_y}) to sink deeper than floating wood crate ({crate_y})"
     );
 }
+
+#[test]
+fn open_world_weather_wind_scarf_and_cinematic_camera_tour() {
+    use crate::animgraph::SpringChain;
+    use crate::camera::{CameraFlightStop, interpolate_camera_path};
+    use crate::foliage::FoliageRule;
+    use crate::terrain::TerrainField;
+
+    // 1. Multi-stop Catmull-Rom camera rail hits endpoints exactly and blends smoothly mid-flight.
+    let stops = [
+        CameraFlightStop {
+            eye: [0.0, 2.0, 10.0],
+            target: [0.0, 1.0, 0.0],
+            fov_y_deg: 46.0,
+        },
+        CameraFlightStop {
+            eye: [12.0, 8.0, 4.0],
+            target: [0.0, 2.0, -4.0],
+            fov_y_deg: 54.0,
+        },
+        CameraFlightStop {
+            eye: [-6.0, 12.0, -10.0],
+            target: [0.0, 1.0, 0.0],
+            fov_y_deg: 48.0,
+        },
+    ];
+    let c0 = interpolate_camera_path(&stops, 0.0, 16.0 / 9.0).expect("t=0");
+    let cm = interpolate_camera_path(&stops, 0.5, 16.0 / 9.0).expect("t=0.5");
+    let c1 = interpolate_camera_path(&stops, 1.0, 16.0 / 9.0).expect("t=1");
+    assert_eq!(c0.eye, stops[0].eye);
+    assert!((cm.eye[0] - stops[1].eye[0]).abs() < 1e-4);
+    assert_eq!(c1.eye, stops[2].eye);
+
+    // 2. Storm weather wind bends the player's Verlet scarf strictly farther than calm clear weather.
+    let build_world = |weather: &str| {
+        let terrain = TerrainField::generate_coastal_island(65, 65, 4.0, 2026).expect("island");
+        let mut rt = StageRuntime::new(DEFAULT_FIXED_DT);
+        rt.attach_open_world_terrain(
+            terrain,
+            vec![FoliageRule::meadow_grass_tuft()],
+            StreamingConfig::default(),
+            2026,
+        )
+        .expect("attach");
+        rt.populate_island_landmarks().expect("landmarks");
+        rt.spawn_player(
+            "player",
+            [0.0, 2.35, 0.0],
+            CharacterSettings::default(),
+            LocomotionConfig::default(),
+        );
+        rt.anim_graph_mut().add_spring_chain(SpringChain::new(
+            "traveler_scarf",
+            [0.0, 3.75, 0.0],
+            3,
+            0.18,
+            24.0,
+            0.12,
+        ));
+        rt.set_environment(15.0, 0.0, weather, 0.4).expect("env");
+        rt
+    };
+
+    let mut clear_rt = build_world("clear");
+    let mut storm_rt = build_world("storm");
+    let r_clear = clear_rt.step_fixed(120);
+    let r_storm = storm_rt.step_fixed(120);
+    let clear_tip = r_clear.anim_graph.expect("anim").spring_tips[0].1;
+    let storm_tip = r_storm.anim_graph.expect("anim").spring_tips[0].1;
+    let clear_deflect = clear_tip[0].hypot(clear_tip[2]);
+    let storm_deflect = storm_tip[0].hypot(storm_tip[2]);
+    assert!(
+        storm_deflect > clear_deflect + 0.08,
+        "expected storm wind to deflect scarf farther ({storm_deflect}) than clear ({clear_deflect})"
+    );
+
+    // 3. Landmark cinematic tour sweeps smoothly above the island and auto-cancels on player move.
+    let stop_count = clear_rt.start_landmark_camera_tour(4.0).expect("tour");
+    assert!(stop_count >= 5);
+    assert!(clear_rt.is_camera_flight_active());
+    for _ in 0..4 {
+        clear_rt.step_fixed(64);
+    }
+    let mid_tour = clear_rt.step_fixed(64); // 2.0 s midpoint of 4.0 s tour
+    assert!(
+        mid_tour.camera.eye[1] > 9.0,
+        "expected elevated aerial tour eye, got {:?}",
+        mid_tour.camera.eye
+    );
+    clear_rt.set_analog_move(1.0, 0.0);
+    clear_rt.step_fixed(2);
+    assert!(
+        !clear_rt.is_camera_flight_active(),
+        "expected player movement input to cancel active camera tour"
+    );
+}

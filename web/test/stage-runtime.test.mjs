@@ -449,6 +449,28 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     // Pure-Rust slope/water-aware A* terrain pathfinding & luminous guide beacons via WASM.
     const guide = stage.guideToLandmark('overlook_monolith');
     assert.ok(guide.waypoints.length >= 2 && guide.total_length_m > 20 && guide.nodes_expanded >= 5);
+
+    // Pure-Rust Catmull-Rom camera rail & landmark cinematic aerial tour via WASM.
+    const railMid = stage.evalCameraPath(
+      [
+        { eye: [0, 2, 10], target: [0, 1, 0], fov_y_deg: 46 },
+        { eye: [10, 8, 2], target: [0, 2, -4], fov_y_deg: 54 },
+        { eye: [-6, 12, -8], target: [0, 1, 0], fov_y_deg: 48 },
+      ],
+      0.5,
+      16 / 9,
+    );
+    assert.ok(Math.abs(railMid.eye[0] - 10) < 1e-3 && Math.abs(railMid.fov_y_deg - 54) < 1e-3);
+    // Release held movement actions, launch cinematic aerial tour, verify elevated eye & move-cancel.
+    stage.setAction('move_forward', false);
+    stage.setAction('sprint', false);
+    stage.setAction('jump', false);
+    const tour = stage.startCameraTour(4);
+    assert.ok(tour.active && tour.stops >= 5);
+    for (let i = 0; i < 4; i++) stage.stepFixed(64, false);
+    const tourTick = stage.stepFixed(64, false);
+    assert.ok(tourTick.camera.eye[1] > 9.0, `expected aerial tour eye Y>9, got ${tourTick.camera.eye[1]}`);
+    stage.cancelCameraFlight();
   } finally {
     stage.dispose();
   }
