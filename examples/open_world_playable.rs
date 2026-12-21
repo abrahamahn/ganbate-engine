@@ -308,7 +308,17 @@ fn render_vulkan_proof(
         [feet[0] + 1.4, feet[1] + 0.6, feet[2] - 1.5],
         1.2,
     )?;
-    let r_before = game.step_fixed(16);
+    let _ = game.runtime.populate_island_landmarks()?;
+    game.runtime.spawn_dynamic_prop(
+        "dropped_crate",
+        ganbate_runtime::world_props::DynamicPropShape::Box {
+            half_extents: [0.45, 0.45, 0.45],
+        },
+        [feet[0] - 2.6, feet[1] + 3.5, feet[2] - 2.2],
+        [0.72, 0.48, 0.24, 1.0],
+        "wood",
+    )?;
+    let r_before = game.step_fixed(48);
 
     let mut device = Device::headless()?;
     let look = Look {

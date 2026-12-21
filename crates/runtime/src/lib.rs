@@ -29,13 +29,17 @@ pub mod stage;
 pub mod streaming;
 pub mod terrain;
 pub mod ui;
+pub mod world_props;
 
 use std::collections::BTreeMap;
 
 use ganbate_audio::SoundBank;
 use ganbate_core::json::Value;
 use ganbate_physics::character::CharacterSettings;
+use ganbate_physics::math::Vec3 as PhysVec3;
 use ganbate_physics::scene::{MAX_STEPS_PER_CALL, ScenePhysics};
+use ganbate_physics::shape::Shape;
+use ganbate_physics::world::{BodyDesc, BodyKind, ColliderDesc};
 use ganbate_physics::{BodyId, PhysicsWorld, Settings as PhysicsSettings};
 use ganbate_seq::{EvaluatedSkeletalLayer, Sequence};
 use ganbate_vfx::{VfxAsset, VfxStats};
@@ -52,6 +56,10 @@ use crate::playback::SequencePlayer;
 use crate::stage::{LocalTransform, PrefabLibrary, StageEntity, StageWorld};
 use crate::streaming::{StreamTelemetry, StreamingConfig, WorldPartitionStreamer};
 use crate::terrain::TerrainField;
+use crate::world_props::{
+    DynamicPropShape, TriggerEvent, TriggerEventKind, TriggerVolume, make_primitive_component,
+    populate_island_landmarks,
+};
 
 /// Default fixed simulation step (`160 Hz` = `6.25 ms`), matching Ganbate's deterministic physics.
 pub const DEFAULT_FIXED_DT: f32 = 1.0 / 160.0;
@@ -107,6 +115,10 @@ pub struct StageRuntime {
     streamer: Option<WorldPartitionStreamer>,
     world_seed: u64,
     last_stream: Option<StreamTelemetry>,
+    /// Live dynamic physics entities bound directly to `StageWorld` entities (`entity_id -> (BodyId, visual_scale)`).
+    dynamic_entities: BTreeMap<String, (BodyId, Vec3)>,
+    triggers: Vec<TriggerVolume>,
+    last_trigger_events: Vec<TriggerEvent>,
 }
 
 impl Default for StageRuntime {
@@ -147,6 +159,9 @@ impl StageRuntime {
             streamer: None,
             world_seed: 1337,
             last_stream: None,
+            dynamic_entities: BTreeMap::new(),
+            triggers: Vec::new(),
+            last_trigger_events: Vec::new(),
         }
     }
 
@@ -322,7 +337,140 @@ impl StageRuntime {
     }
 
     pub fn despawn(&mut self, root_id: &str) -> usize {
+        if let Some((body_id, _)) = self.dynamic_entities.remove(root_id)
+            && let Some(phys) = self.physics.as_mut()
+        {
+            phys.world.destroy_body(body_id);
+        }
         self.stage.despawn_subtree(root_id)
+    }
+
+    /// Upserts a single entity directly from JSON:
+    /// `{"id":"...","name":"...","parent":null,"transform":{...},"components":{...}}`.
+    pub fn upsert_entity_json(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let root = ganbate_core::json::parse(bytes)?;
+        let id = root
+            .get("id")
+            .ok_or_else(|| "upsert_entity requires 'id'".to_string())?
+            .string()?;
+        let name = root.get("name").and_then(|v| v.string().ok()).unwrap_or(id);
+        let parent = match root.get("parent") {
+            Some(Value::String(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let local = root
+            .get("transform")
+            .filter(|v| !matches!(v, Value::Null))
+            .map(LocalTransform::from_component_value)
+            .unwrap_or_default();
+        let mut components = BTreeMap::new();
+        if let Some(Value::Object(map)) = root.get("components") {
+            components = map.clone();
+        }
+        self.stage
+            .upsert_entity(id, name, parent, local, components);
+        self.stage.recompute_world_matrices();
+        Ok(())
+    }
+
+    /// Casts a screen-space ray through `(ndc_x, ndc_y)` (`[-1..1]`) from the active camera onto
+    /// the attached open-world [`TerrainField`].
+    pub fn raycast_terrain_screen(&self, ndc_x: f32, ndc_y: f32) -> Option<Vec3> {
+        let terrain = self.terrain.as_ref()?;
+        let (origin, dir) = crate::math::ray_from_camera(&self.camera, ndc_x, ndc_y);
+        terrain.raycast(origin, dir, 380.0)
+    }
+
+    /// Populates pure-data open-world architectural landmarks (Shrine Gate, Stone Lanterns, Harbor
+    /// Pier, Highland Overlook) and registers interactive trigger volumes around each landmark.
+    pub fn populate_island_landmarks(&mut self) -> Result<usize, String> {
+        let Some(terrain) = self.terrain.as_ref() else {
+            return Err("no open-world terrain attached".into());
+        };
+        let (count, triggers) = populate_island_landmarks(&mut self.stage, terrain);
+        self.triggers = triggers;
+        Ok(count)
+    }
+
+    /// Spawns a live 160 Hz dynamic rigid-body prop (rolling boulder or physics crate) in
+    /// `ganbate-physics` and binds it to a rendered `"primitive"` entity in `StageWorld`.
+    pub fn spawn_dynamic_prop(
+        &mut self,
+        id: impl Into<String>,
+        shape: DynamicPropShape,
+        position: Vec3,
+        color_rgba: [f32; 4],
+        material: &str,
+    ) -> Result<(), String> {
+        let id = id.into();
+        if self.physics.is_none() {
+            self.physics = Some(ScenePhysics {
+                world: PhysicsWorld::new(PhysicsSettings::default()),
+                bodies: Vec::new(),
+            });
+        }
+        let phys = self.physics.as_mut().expect("physics initialized");
+        if let Some((old_body, _)) = self.dynamic_entities.remove(&id) {
+            phys.world.destroy_body(old_body);
+        }
+        let body = phys.world.create_body(&BodyDesc {
+            kind: BodyKind::Dynamic,
+            position: PhysVec3::new(position[0], position[1], position[2]),
+            linear_damping: 0.12,
+            angular_damping: 0.16,
+            ..BodyDesc::default()
+        })?;
+        let (phys_shape, prim_kind, visual_scale) = match shape {
+            DynamicPropShape::Sphere { radius } => {
+                let r = radius.clamp(0.15, 4.0);
+                (Shape::Sphere { radius: r }, "sphere", [r, r, r])
+            }
+            DynamicPropShape::Box { half_extents } => {
+                let hx = half_extents[0].clamp(0.1, 4.0);
+                let hy = half_extents[1].clamp(0.1, 4.0);
+                let hz = half_extents[2].clamp(0.1, 4.0);
+                (
+                    Shape::Box {
+                        half_extents: PhysVec3::new(hx, hy, hz),
+                    },
+                    "box",
+                    [hx * 2.0, hy * 2.0, hz * 2.0],
+                )
+            }
+        };
+        let mut cdesc = ColliderDesc::new(phys_shape);
+        cdesc.restitution = 0.25;
+        cdesc.friction = 0.65;
+        phys.world.add_collider(body, &cdesc)?;
+        let pose_m = phys
+            .world
+            .body_pose(body)
+            .map(|iso| iso.to_matrix())
+            .unwrap_or(crate::math::IDENTITY_MAT4);
+        let scaled = scale_matrix_columns(pose_m, visual_scale);
+        self.stage.upsert_entity(
+            id.clone(),
+            id.clone(),
+            None,
+            LocalTransform {
+                translation: position,
+                rotation_deg: [0.0; 3],
+                scale: visual_scale,
+            },
+            make_primitive_component(prim_kind, color_rgba, material),
+        );
+        self.stage.set_world_matrix_override(&id, Some(scaled));
+        self.stage.recompute_world_matrices();
+        self.dynamic_entities.insert(id, (body, visual_scale));
+        Ok(())
+    }
+
+    pub fn add_trigger_volume(&mut self, trigger: TriggerVolume) {
+        self.triggers.push(trigger);
+    }
+
+    pub fn trigger_events(&self) -> &[TriggerEvent] {
+        &self.last_trigger_events
     }
 
     pub fn register_anchor(
@@ -663,6 +811,12 @@ impl StageRuntime {
                     self.stage.set_world_matrix_override(ent_id, Some(mat));
                 }
             }
+            for (ent_id, &(body_id, visual_scale)) in &self.dynamic_entities {
+                if let Some(iso) = phys.world.body_pose(body_id) {
+                    let mat = scale_matrix_columns(iso.to_matrix(), visual_scale);
+                    self.stage.set_world_matrix_override(ent_id, Some(mat));
+                }
+            }
         }
 
         // 2b. Step playable character controller, animation graph & spring-arm collision camera.
@@ -689,6 +843,38 @@ impl StageRuntime {
             }
             self.last_character = Some(snap);
             self.last_anim_output = Some(anim_out);
+
+            // Evaluate open-world trigger volumes around player feet.
+            self.last_trigger_events.clear();
+            for trig in &mut self.triggers {
+                let dx = snap.feet_position[0] - trig.center[0];
+                let dy = snap.feet_position[1] - trig.center[1];
+                let dz = snap.feet_position[2] - trig.center[2];
+                let now_inside = (dx * dx + dy * dy + dz * dz) <= trig.radius * trig.radius;
+                if now_inside != trig.inside {
+                    trig.inside = now_inside;
+                    let kind = if now_inside {
+                        TriggerEventKind::Entered
+                    } else {
+                        TriggerEventKind::Exited
+                    };
+                    self.last_trigger_events.push(TriggerEvent {
+                        id: trig.id.clone(),
+                        label: trig.label.clone(),
+                        kind,
+                    });
+                    if now_inside {
+                        let cue = self.fx.trigger_audio_cue(
+                            "sfx",
+                            "landmark_chime",
+                            -5.0,
+                            3.0,
+                            Some(trig.center),
+                        );
+                        fired_audio.push(cue);
+                    }
+                }
+            }
         }
 
         // 2c. Update open-world streaming cells & floating-origin tracking around the active focus.
@@ -786,6 +972,15 @@ impl StageRuntime {
         }
         h.finish()
     }
+}
+
+fn scale_matrix_columns(mut m: crate::math::Mat4, s: Vec3) -> crate::math::Mat4 {
+    for r in 0..3 {
+        m[r] *= s[0];
+        m[4 + r] *= s[1];
+        m[8 + r] *= s[2];
+    }
+    m
 }
 
 #[cfg(test)]

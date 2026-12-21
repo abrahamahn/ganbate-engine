@@ -45,6 +45,10 @@ export function stageCalls(
     | 'ganbate_stage_spawn_vfx'
     | 'ganbate_stage_audio_sample_rate'
     | 'ganbate_stage_audio_pull_pcm'
+    | 'ganbate_stage_upsert_entity'
+    | 'ganbate_stage_raycast_terrain_screen'
+    | 'ganbate_stage_populate_island_landmarks'
+    | 'ganbate_stage_spawn_dynamic_prop'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -261,6 +265,57 @@ export function stageCalls(
         out[i] = view.getFloat32(i * 4, true);
       }
       return out;
+    },
+    upsertEntity(entity) {
+      const fn = reqExport(x.ganbate_stage_upsert_entity, 'ganbate_stage_upsert_entity');
+      const reqB = toBytes(entity);
+      const [reqP] = scratch.place(reqB);
+      readJson(fn(reqP, reqB.byteLength), 'stage.upsertEntity');
+    },
+    raycastTerrainScreen(ndcX, ndcY) {
+      const fn = reqExport(
+        x.ganbate_stage_raycast_terrain_screen,
+        'ganbate_stage_raycast_terrain_screen',
+      );
+      const res = readJson<{ readonly hit: readonly [number, number, number] | null }>(
+        fn(ndcX, ndcY),
+        'stage.raycastTerrainScreen',
+      );
+      return res.hit;
+    },
+    populateIslandLandmarks() {
+      const fn = reqExport(
+        x.ganbate_stage_populate_island_landmarks,
+        'ganbate_stage_populate_island_landmarks',
+      );
+      const res = readJson<{ readonly entities: number }>(
+        fn(),
+        'stage.populateIslandLandmarks',
+      );
+      return res.entities;
+    },
+    spawnDynamicProp(id, shape, position, size = 0.65, rgb = [0.74, 0.56, 0.36]) {
+      const fn = reqExport(
+        x.ganbate_stage_spawn_dynamic_prop,
+        'ganbate_stage_spawn_dynamic_prop',
+      );
+      const idB = encoder.encode(id);
+      const [idP] = scratch.place(idB);
+      readJson(
+        fn(
+          idP,
+          idB.byteLength,
+          shape === 'sphere' ? 0 : 1,
+          position[0],
+          position[1],
+          position[2],
+          size,
+          rgb[0],
+          rgb[1],
+          rgb[2],
+        ),
+        'stage.spawnDynamicProp',
+      );
     },
     dispose() {
       scratch.free();

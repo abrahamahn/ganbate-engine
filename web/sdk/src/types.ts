@@ -853,6 +853,7 @@ export interface GanbateSpawnPrefabRequest {
 export interface GanbateStageGpuStats {
   readonly gpu_cells: number;
   readonly gpu_foliage_instances: number;
+  readonly gpu_entities: number;
   readonly gpu_particles: number;
   readonly terrain_revision: number;
 }
@@ -940,5 +941,19 @@ export interface GanbateStageRuntime {
   audioSampleRate(): number;
   /** Pulls `frames` interleaved stereo `Float32Array` PCM samples (`[L0, R0, ...]`) from `ganbate-audio`. */
   pullAudioPcm(frames?: number): Float32Array;
+  /** Upserts a live `StageWorld` entity (`id`, `name`, `parent`, `transform`, `components`). */
+  upsertEntity(entity: Record<string, unknown> | string): void;
+  /** Casts a ray from normalized device coords `(ndcX, ndcY)` (`[-1..1]`) onto the sculpted terrain. */
+  raycastTerrainScreen(ndcX: number, ndcY: number): readonly [number, number, number] | null;
+  /** Populates architectural coastal-island landmarks on `StageWorld`, returning entity count. */
+  populateIslandLandmarks(): number;
+  /** Spawns a live 160 Hz dynamic rigid-body boulder (`'sphere'`) or crate (`'box'`) on the stage. */
+  spawnDynamicProp(
+    id: string,
+    shape: 'sphere' | 'box',
+    position: readonly [number, number, number],
+    size?: number,
+    rgb?: readonly [number, number, number],
+  ): void;
   dispose(): void;
 }

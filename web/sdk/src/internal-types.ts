@@ -318,4 +318,19 @@ export interface GanbateWasmExports {
   ): number;
   ganbate_stage_audio_sample_rate?(): number;
   ganbate_stage_audio_pull_pcm?(outPtr: number, frames: number): number;
+  ganbate_stage_upsert_entity?(reqPtr: number, reqLen: number): number;
+  ganbate_stage_raycast_terrain_screen?(ndcX: number, ndcY: number): number;
+  ganbate_stage_populate_island_landmarks?(): number;
+  ganbate_stage_spawn_dynamic_prop?(
+    idPtr: number,
+    idLen: number,
+    shapeCode: number,
+    x: number,
+    y: number,
+    z: number,
+    size: number,
+    r: number,
+    g: number,
+    b: number,
+  ): number;
 }

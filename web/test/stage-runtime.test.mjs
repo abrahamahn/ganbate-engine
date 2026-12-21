@@ -294,6 +294,24 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
       if (a > maxAmp) maxAmp = a;
     }
     assert.ok(maxAmp > 0.01, `expected non-silent Rust-mixed stereo PCM, got peak ${maxAmp}`);
+
+    // Populate architectural landmarks, cast a terrain screen ray, and drop a dynamic 160 Hz boulder.
+    const landmarkCount = stage.populateIslandLandmarks();
+    assert.ok(landmarkCount >= 16, `expected >= 16 island landmark entities, got ${landmarkCount}`);
+    stage.setCamera([0, 8, 12], [0, 2, -6], 46, 16 / 9);
+    const hit = stage.raycastTerrainScreen(0, 0);
+    assert.ok(hit !== null && Math.abs(hit[1] - stage.terrainHeight(hit[0], hit[2])) < 0.25);
+
+    stage.spawnDynamicProp('boulder_1', 'sphere', [0, 7.0, 0], 0.6, [0.5, 0.52, 0.56]);
+    stage.stepFixed(64, false);
+    stage.stepFixed(64, false);
+    const fell = stage.stepFixed(64, true);
+    const boulderEnt = fell.entities?.find((e) => e.id === 'boulder_1');
+    assert.ok(boulderEnt, 'dynamic boulder entity should exist in StageWorld');
+    assert.ok(
+      boulderEnt.world_matrix[13] < 3.6 && boulderEnt.world_matrix[13] > 1.8,
+      `dynamic boulder should land on y=2.0 terrain plateau, got y=${boulderEnt.world_matrix[13]}`,
+    );
   } finally {
     stage.dispose();
   }

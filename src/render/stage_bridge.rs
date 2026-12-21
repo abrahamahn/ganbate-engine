@@ -12,8 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ganbate_core::json::Value;
 use ganbate_runtime::foliage::evaluate_wind_sway;
-use ganbate_runtime::math::{mat4_from_trs_deg, normalize3, sub3};
+use ganbate_runtime::math::{mat4_from_trs_deg, mat4_mul, normalize3, sub3};
 use ganbate_runtime::streaming::{CellCoord, CellTier};
 use ganbate_runtime::terrain::{SPLAT_CLIFF, SPLAT_GRASS, SPLAT_SAND, SPLAT_STONE, TerrainField};
 use ganbate_runtime::{StageRuntime, StageTickReport};
@@ -39,6 +40,12 @@ struct GpuCell {
     foliage_insts: Vec<PropInstance>,
 }
 
+struct GpuEntity {
+    kind: u8,
+    mat_kind: u8,
+    inst: PropInstance,
+}
+
 struct SharedAssets {
     terrain_tex: PropTexture,
     terrain_mat: PropMaterial,
@@ -58,12 +65,18 @@ struct SharedAssets {
     player_body_mesh: PropMesh,
     player_body_mat: PropMaterial,
     player_body_inst: PropInstance,
+    player_limbs: [PropInstance; 5],
     player_head_mesh: PropMesh,
     player_head_mat: PropMaterial,
     player_head_inst: PropInstance,
     scarf_mesh: PropMesh,
     scarf_mat: PropMaterial,
     scarf_insts: Vec<PropInstance>,
+    entity_cyl_mesh: PropMesh,
+    entity_matte_mat: PropMaterial,
+    entity_wood_mat: PropMaterial,
+    entity_metal_mat: PropMaterial,
+    entity_emissive_mat: PropMaterial,
     particle_tex: PropTexture,
     particle_mesh: PropMesh,
     particle_add_mat: PropMaterial,
@@ -76,6 +89,7 @@ struct SharedAssets {
 pub struct StageGpuStats {
     pub gpu_cells: usize,
     pub gpu_foliage_instances: usize,
+    pub gpu_entities: usize,
     pub gpu_particles: usize,
     pub terrain_revision: u64,
 }
@@ -85,6 +99,7 @@ pub struct StageGpuStats {
 pub struct StageRendererBridge {
     assets: Option<SharedAssets>,
     cells: BTreeMap<CellCoord, GpuCell>,
+    entities: BTreeMap<String, GpuEntity>,
     terrain_revision: u64,
     last_stats: StageGpuStats,
 }
@@ -100,6 +115,7 @@ impl StageRendererBridge {
         Self {
             assets: None,
             cells: BTreeMap::new(),
+            entities: BTreeMap::new(),
             terrain_revision: 0,
             last_stats: StageGpuStats::default(),
         }
@@ -119,10 +135,17 @@ impl StageRendererBridge {
             }
         }
         self.cells.clear();
+        for ent in self.entities.values() {
+            renderer.destroy_prop_instance(ent.inst);
+        }
+        self.entities.clear();
 
         if let Some(a) = self.assets.take() {
             renderer.destroy_prop_instance(a.water_inst);
             renderer.destroy_prop_instance(a.player_body_inst);
+            for limb in a.player_limbs {
+                renderer.destroy_prop_instance(limb);
+            }
             renderer.destroy_prop_instance(a.player_head_inst);
             for s in a.scarf_insts {
                 renderer.destroy_prop_instance(s);
@@ -141,6 +164,10 @@ impl StageRendererBridge {
                 a.player_body_mat,
                 a.player_head_mat,
                 a.scarf_mat,
+                a.entity_matte_mat,
+                a.entity_wood_mat,
+                a.entity_metal_mat,
+                a.entity_emissive_mat,
                 a.particle_add_mat,
                 a.particle_alpha_mat,
             ] {
@@ -156,6 +183,7 @@ impl StageRendererBridge {
                 a.player_body_mesh,
                 a.player_head_mesh,
                 a.scarf_mesh,
+                a.entity_cyl_mesh,
                 a.particle_mesh,
             ] {
                 renderer.destroy_prop_mesh(device, mesh);
@@ -324,39 +352,87 @@ impl StageRendererBridge {
             }
         }
 
-        // 3. Sync 3D playable character rig + gaze head + trailing Verlet scarf.
+        // 3. Sync articulated multi-limb 3D playable character rig + gaze head + trailing Verlet scarf.
         let assets = self.assets.as_ref().expect("assets initialized");
         if let Some(ch) = &report.character {
             let yaw_deg = ch.facing_yaw_rad.to_degrees();
             let crouch_y = if ch.crouching { 0.72 } else { 1.0 };
-            let bob = if ch.grounded && ch.horizontal_speed > 0.4 {
-                (report.sim_time_s * (7.0 + ch.horizontal_speed))
-                    .sin()
-                    .abs()
-                    * 0.06
+            let stride_amp = if !ch.grounded {
+                0.35
+            } else {
+                (ch.horizontal_speed / 6.5).clamp(0.0, 1.0)
+            };
+            let stride_phase = report.sim_time_s * (6.5 + ch.horizontal_speed * 1.15);
+            let swing_deg = stride_phase.sin() * 34.0 * stride_amp;
+            let bob = if ch.grounded && ch.horizontal_speed > 0.35 {
+                stride_phase.sin().abs() * 0.065 * stride_amp
             } else {
                 0.0
             };
-            let body_m = mat4_from_trs_deg(
+            let root_m = mat4_from_trs_deg(
                 [
                     ch.feet_position[0],
-                    ch.feet_position[1] + 0.72 * crouch_y + bob,
+                    ch.feet_position[1] + bob,
                     ch.feet_position[2],
                 ],
                 [0.0, yaw_deg, 0.0],
-                [0.36, 0.72 * crouch_y, 0.28],
+                [1.0, 1.0, 1.0],
+            );
+
+            // Cloak torso
+            let body_m = mat4_mul(
+                &root_m,
+                &mat4_from_trs_deg(
+                    [0.0, 0.96 * crouch_y, 0.0],
+                    [stride_amp * 6.0, 0.0, 0.0],
+                    [0.38, 0.62 * crouch_y, 0.26],
+                ),
             );
             renderer.set_prop_instance(assets.player_body_inst, &body_m, true)?;
+
+            // Shoulders mantle + Left/Right arms + Left/Right striding legs
+            let limb_locals = [
+                // 0: shoulder mantle
+                mat4_from_trs_deg([0.0, 1.24 * crouch_y, 0.0], [0.0; 3], [0.54, 0.14, 0.30]),
+                // 1: left arm
+                mat4_from_trs_deg(
+                    [-0.28, 0.94 * crouch_y, 0.0],
+                    [swing_deg, 0.0, 6.0],
+                    [0.12, 0.48 * crouch_y, 0.12],
+                ),
+                // 2: right arm
+                mat4_from_trs_deg(
+                    [0.28, 0.94 * crouch_y, 0.0],
+                    [-swing_deg, 0.0, -6.0],
+                    [0.12, 0.48 * crouch_y, 0.12],
+                ),
+                // 3: left leg
+                mat4_from_trs_deg(
+                    [-0.12, 0.34 * crouch_y, 0.0],
+                    [-swing_deg * 1.15, 0.0, 0.0],
+                    [0.14, 0.66 * crouch_y, 0.15],
+                ),
+                // 4: right leg
+                mat4_from_trs_deg(
+                    [0.12, 0.34 * crouch_y, 0.0],
+                    [swing_deg * 1.15, 0.0, 0.0],
+                    [0.14, 0.66 * crouch_y, 0.15],
+                ),
+            ];
+            for (&inst, local) in assets.player_limbs.iter().zip(limb_locals.iter()) {
+                let m = mat4_mul(&root_m, local);
+                renderer.set_prop_instance(inst, &m, true)?;
+            }
 
             let gaze_yaw = report.anim_graph.as_ref().map_or(0.0, |a| a.gaze_yaw_deg);
             let head_m = mat4_from_trs_deg(
                 [
                     ch.feet_position[0],
-                    ch.feet_position[1] + 1.56 * crouch_y + bob,
+                    ch.feet_position[1] + 1.54 * crouch_y + bob,
                     ch.feet_position[2],
                 ],
                 [0.0, yaw_deg + gaze_yaw, 0.0],
-                [0.22, 0.24, 0.22],
+                [0.21, 0.23, 0.21],
             );
             renderer.set_prop_instance(assets.player_head_inst, &head_m, true)?;
 
@@ -388,9 +464,87 @@ impl StageRendererBridge {
         } else {
             let zero = mat4_from_trs_deg([0.0; 3], [0.0; 3], [0.001; 3]);
             renderer.set_prop_instance(assets.player_body_inst, &zero, false)?;
+            for &inst in &assets.player_limbs {
+                renderer.set_prop_instance(inst, &zero, false)?;
+            }
             renderer.set_prop_instance(assets.player_head_inst, &zero, false)?;
             for &inst in &assets.scarf_insts {
                 renderer.set_prop_instance(inst, &zero, false)?;
+            }
+        }
+
+        // 3b. Sync StageWorld `"primitive"` entities (architectural prefabs, dynamic 160 Hz rigid
+        //     bodies, sequencer-animated stage props) with batched shared materials & tinting.
+        let mut live_ent_ids = BTreeSet::new();
+        for (id, ent) in runtime.stage().entities() {
+            let Some(prim) = ent.components.get("primitive") else {
+                continue;
+            };
+            live_ent_ids.insert(id.clone());
+            let kind_str = prim
+                .get("kind")
+                .and_then(|v| v.string().ok())
+                .unwrap_or("box");
+            let mat_str = prim
+                .get("material")
+                .and_then(|v| v.string().ok())
+                .unwrap_or("matte");
+            let kind_code: u8 = match kind_str {
+                "sphere" => 1,
+                "cylinder" => 2,
+                _ => 0,
+            };
+            let mat_code: u8 = match mat_str {
+                "wood" => 1,
+                "metal" => 2,
+                "emissive" => 3,
+                _ => 0,
+            };
+            let mesh = match kind_code {
+                1 => assets.player_head_mesh,
+                2 => assets.entity_cyl_mesh,
+                _ => assets.player_body_mesh,
+            };
+            let mat = match mat_code {
+                1 => assets.entity_wood_mat,
+                2 => assets.entity_metal_mat,
+                3 => assets.entity_emissive_mat,
+                _ => assets.entity_matte_mat,
+            };
+            let tint = parse_rgba(prim.get("color"));
+            let needs_create = self
+                .entities
+                .get(id)
+                .is_none_or(|g| g.kind != kind_code || g.mat_kind != mat_code);
+            if needs_create {
+                if let Some(old) = self.entities.remove(id) {
+                    renderer.destroy_prop_instance(old.inst);
+                }
+                let inst = renderer.create_prop_instance(mesh, mat, &ent.world_matrix)?;
+                renderer.set_prop_instance(inst, &ent.world_matrix, ent.world_visible)?;
+                renderer.set_prop_instance_tint(inst, tint)?;
+                self.entities.insert(
+                    id.clone(),
+                    GpuEntity {
+                        kind: kind_code,
+                        mat_kind: mat_code,
+                        inst,
+                    },
+                );
+            } else if let Some(gpu_ent) = self.entities.get(id) {
+                renderer.set_prop_instance(gpu_ent.inst, &ent.world_matrix, ent.world_visible)?;
+                renderer.set_prop_instance_tint(gpu_ent.inst, tint)?;
+            }
+        }
+        let stale_ents: Vec<String> = self
+            .entities
+            .keys()
+            .filter(|id| !live_ent_ids.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale_ents {
+            if let Some(old) = self.entities.remove(&id) {
+                renderer.destroy_prop_instance(old.inst);
             }
         }
 
@@ -422,11 +576,30 @@ impl StageRendererBridge {
         self.last_stats = StageGpuStats {
             gpu_cells: self.cells.len(),
             gpu_foliage_instances: foliage_total,
+            gpu_entities: self.entities.len(),
             gpu_particles: active_p,
             terrain_revision: self.terrain_revision,
         };
         Ok(self.last_stats)
     }
+}
+
+fn parse_rgba(val: Option<&Value>) -> [f32; 4] {
+    let Some(arr) = val.and_then(|v| v.array().ok()) else {
+        return [1.0, 1.0, 1.0, 1.0];
+    };
+    if arr.len() < 3 {
+        return [1.0, 1.0, 1.0, 1.0];
+    }
+    let r = arr[0].float().unwrap_or(1.0).clamp(0.0, 1.0);
+    let g = arr[1].float().unwrap_or(1.0).clamp(0.0, 1.0);
+    let b = arr[2].float().unwrap_or(1.0).clamp(0.0, 1.0);
+    let a = arr
+        .get(3)
+        .and_then(|v| v.float().ok())
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    [r, g, b, a]
 }
 
 fn billboard_matrix(pos: V3, right: V3, up: V3, fwd: V3, size: f32) -> M4 {
@@ -632,6 +805,64 @@ fn create_shared_assets(
     let player_body_inst =
         renderer.create_prop_instance(player_body_mesh, player_body_mat, &hidden)?;
     renderer.set_prop_instance(player_body_inst, &hidden, false)?;
+    let mut player_limbs = [player_body_inst; 5];
+    for slot in &mut player_limbs {
+        let inst = renderer.create_prop_instance(player_body_mesh, player_body_mat, &hidden)?;
+        renderer.set_prop_instance(inst, &hidden, false)?;
+        *slot = inst;
+    }
+
+    let (ecp, ecn, ecu, eci) = build_cylinder_mesh(0.5, 0.5, 1.0, 12);
+    let entity_cyl_mesh = renderer.create_prop_mesh(
+        device,
+        &MeshData {
+            positions: &ecp,
+            normals: &ecn,
+            uvs: &ecu,
+            indices: &eci,
+        },
+    )?;
+    let entity_matte_mat = renderer.create_prop_material(
+        device,
+        &MaterialDesc {
+            name: "stage_entity_matte".into(),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.78,
+            metallic: 0.0,
+            ..MaterialDesc::default()
+        },
+    )?;
+    let entity_wood_mat = renderer.create_prop_material(
+        device,
+        &MaterialDesc {
+            name: "stage_entity_wood".into(),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.58,
+            metallic: 0.04,
+            ..MaterialDesc::default()
+        },
+    )?;
+    let entity_metal_mat = renderer.create_prop_material(
+        device,
+        &MaterialDesc {
+            name: "stage_entity_metal".into(),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.24,
+            metallic: 0.92,
+            ..MaterialDesc::default()
+        },
+    )?;
+    let entity_emissive_mat = renderer.create_prop_material(
+        device,
+        &MaterialDesc {
+            name: "stage_entity_emissive".into(),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            emissive: [1.6, 1.25, 0.75],
+            lamp: true,
+            roughness: 0.35,
+            ..MaterialDesc::default()
+        },
+    )?;
 
     let (php, phn, phu, phi) = build_sphere_mesh(1.0, 12, 8);
     let player_head_mesh = renderer.create_prop_mesh(
@@ -745,12 +976,18 @@ fn create_shared_assets(
         player_body_mesh,
         player_body_mat,
         player_body_inst,
+        player_limbs,
         player_head_mesh,
         player_head_mat,
         player_head_inst,
         scarf_mesh,
         scarf_mat,
         scarf_insts,
+        entity_cyl_mesh,
+        entity_matte_mat,
+        entity_wood_mat,
+        entity_metal_mat,
+        entity_emissive_mat,
         particle_tex,
         particle_mesh,
         particle_add_mat,

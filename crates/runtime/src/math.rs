@@ -204,6 +204,34 @@ pub fn project_world_to_screen(camera: &CameraFrame, world_pos: Vec3) -> ScreenP
     }
 }
 
+/// Computes a world-space ray `(origin, unit_dir)` passing through normalized device coordinates
+/// (`ndc_x` in `[-1..1]` left→right, `ndc_y` in `[-1..1]` bottom→top) of `camera`.
+pub fn ray_from_camera(camera: &CameraFrame, ndc_x: f32, ndc_y: f32) -> (Vec3, Vec3) {
+    let forward = normalize3(sub3(camera.target, camera.eye));
+    let up_hint = normalize3(camera.up);
+    let mut right = cross3(forward, up_hint);
+    if dot3(right, right) <= 1e-10 {
+        right = cross3(forward, [0.0, 0.0, 1.0]);
+    }
+    right = normalize3(right);
+    let true_up = cross3(right, forward);
+    let fov_rad = camera.fov_y_deg.clamp(1.0, 175.0).to_radians();
+    let half_tan = (fov_rad * 0.5).tan();
+    let aspect = if camera.aspect.is_finite() && camera.aspect > 1e-4 {
+        camera.aspect
+    } else {
+        16.0 / 9.0
+    };
+    let rx = ndc_x * half_tan * aspect;
+    let ry = ndc_y * half_tan;
+    let dir = normalize3([
+        forward[0] + right[0] * rx + true_up[0] * ry,
+        forward[1] + right[1] * rx + true_up[1] * ry,
+        forward[2] + right[2] * rx + true_up[2] * ry,
+    ]);
+    (camera.eye, dir)
+}
+
 /// Deterministic 64-bit FNV-1a hasher with IEEE-754 float canonicalization (`-0.0 -> +0.0`,
 /// `NaN -> canonical qNaN`, quantized `1e-5` rounding option) for cross-ISA parity.
 #[derive(Clone, Copy, Debug)]

@@ -154,6 +154,56 @@ impl TerrainField {
         a + (b - a) * tz
     }
 
+    /// Casts a world-space ray `(origin, dir)` against this heightfield up to `max_dist` metres
+    /// using coarse ray-marching followed by binary-search refinement.
+    pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<Vec3> {
+        let dir = normalize3(dir);
+        let limit = max_dist.clamp(1.0, 1000.0);
+        let step = (self.cell_size_m * 0.45).clamp(0.4, 2.5);
+        let (span_x, span_z) = self.world_span();
+        let max_x = self.origin_x + span_x;
+        let max_z = self.origin_z + span_z;
+
+        let mut prev_t = 0.0f32;
+        let mut prev_diff = origin[1] - self.height_at(origin[0], origin[2]);
+        let mut t = step;
+        while t <= limit {
+            let p = [
+                origin[0] + dir[0] * t,
+                origin[1] + dir[1] * t,
+                origin[2] + dir[2] * t,
+            ];
+            let inside =
+                p[0] >= self.origin_x && p[0] <= max_x && p[2] >= self.origin_z && p[2] <= max_z;
+            let diff = p[1] - self.height_at(p[0], p[2]);
+            if inside && diff <= 0.0 && prev_diff >= 0.0 {
+                let mut lo = prev_t;
+                let mut hi = t;
+                for _ in 0..8 {
+                    let mid = 0.5 * (lo + hi);
+                    let mp = [
+                        origin[0] + dir[0] * mid,
+                        origin[1] + dir[1] * mid,
+                        origin[2] + dir[2] * mid,
+                    ];
+                    if mp[1] > self.height_at(mp[0], mp[2]) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let hit_t = 0.5 * (lo + hi);
+                let hx = origin[0] + dir[0] * hit_t;
+                let hz = origin[2] + dir[2] * hit_t;
+                return Some([hx, self.height_at(hx, hz), hz]);
+            }
+            prev_t = t;
+            prev_diff = diff;
+            t += step;
+        }
+        None
+    }
+
     /// Computes the unit surface normal at `(world_x, world_z)` via central finite differences.
     pub fn normal_at(&self, world_x: f32, world_z: f32) -> Vec3 {
         let eps = (self.cell_size_m * 0.5).max(0.1);

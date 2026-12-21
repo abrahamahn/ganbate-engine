@@ -16,6 +16,7 @@ use ganbate_runtime::input::Action;
 use ganbate_runtime::math::CameraFrame;
 use ganbate_runtime::streaming::StreamingConfig;
 use ganbate_runtime::terrain::{SculptBrush, TerrainField};
+use ganbate_runtime::world_props::DynamicPropShape;
 use ganbate_runtime::{DEFAULT_FIXED_DT, StageRuntime, StageTickReport, snapshot};
 
 thread_local! {
@@ -496,6 +497,10 @@ pub extern "C" fn ganbate_stage_sync_renderer(sync_camera: u32) -> u32 {
                 Value::Number(stats.gpu_foliage_instances as f64),
             ),
             (
+                "gpu_entities".to_string(),
+                Value::Number(stats.gpu_entities as f64),
+            ),
+            (
                 "gpu_particles".to_string(),
                 Value::Number(stats.gpu_particles as f64),
             ),
@@ -605,4 +610,91 @@ pub unsafe extern "C" fn ganbate_stage_audio_pull_pcm(out_ptr: *mut u8, frames: 
         dst.copy_from_slice(&sample.to_le_bytes());
     }
     (pcm.len() / 2) as u32
+}
+
+/// Upserts a single live `StageWorld` entity from JSON (`id`, `name`, `parent`, `transform`, `components`).
+///
+/// # Safety
+/// `req` must address `req_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_upsert_entity(req: *const u8, req_len: usize) -> u32 {
+    let raw = unsafe { bytes(req, req_len) };
+    keep_json((|| {
+        STAGE.with(|cell| cell.borrow_mut().upsert_entity_json(raw))?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "ok".to_string(),
+            Value::Bool(true),
+        )])))
+    })())
+}
+
+/// Casts a screen-space ray `(ndc_x, ndc_y)` (`[-1..1]`) from the active stage camera onto the
+/// attached open-world heightfield terrain.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_raycast_terrain_screen(ndc_x: f32, ndc_y: f32) -> u32 {
+    let hit = STAGE.with(|cell| cell.borrow().raycast_terrain_screen(ndc_x, ndc_y));
+    let val = match hit {
+        Some([x, y, z]) => Value::Array(vec![
+            Value::Number(f64::from(x)),
+            Value::Number(f64::from(y)),
+            Value::Number(f64::from(z)),
+        ]),
+        None => Value::Null,
+    };
+    keep_ok(Value::Object(BTreeMap::from([("hit".to_string(), val)])))
+}
+
+/// Populates the open-world island with pure-data architectural landmarks (Shrine Gate, Stone
+/// Lanterns, Harbor Pier, Highland Overlook) rendered automatically by `StageRendererBridge`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_populate_island_landmarks() -> u32 {
+    keep_json((|| {
+        let count = STAGE.with(|cell| cell.borrow_mut().populate_island_landmarks())?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "entities".to_string(),
+            Value::Number(count as f64),
+        )])))
+    })())
+}
+
+/// Spawns a live 160 Hz dynamic rigid-body prop (`shape_code`: `0` = sphere, `1` = box) into
+/// `ganbate-physics` and binds it to a rendered `"primitive"` entity in `StageWorld`.
+///
+/// # Safety
+/// `id` must address `id_len` readable bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ganbate_stage_spawn_dynamic_prop(
+    id: *const u8,
+    id_len: usize,
+    shape_code: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    size: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+) -> u32 {
+    let id_raw = unsafe { bytes(id, id_len) };
+    keep_json((|| {
+        let id = utf8_str(id_raw, "prop id")?;
+        let s = size.clamp(0.2, 3.0);
+        let shape = if shape_code == 0 {
+            DynamicPropShape::Sphere { radius: s }
+        } else {
+            DynamicPropShape::Box {
+                half_extents: [s * 0.5, s * 0.5, s * 0.5],
+            }
+        };
+        let mat = if shape_code == 0 { "matte" } else { "wood" };
+        STAGE.with(|cell| {
+            cell.borrow_mut()
+                .spawn_dynamic_prop(id, shape, [x, y, z], [r, g, b, 1.0], mat)
+        })?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "ok".to_string(),
+            Value::Bool(true),
+        )])))
+    })())
 }

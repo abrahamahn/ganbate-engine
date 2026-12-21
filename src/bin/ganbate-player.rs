@@ -386,6 +386,7 @@ mod open_world {
     use ganbate_runtime::streaming::StreamingConfig;
     use ganbate_runtime::terrain::{SculptBrush, TerrainField};
     use ganbate_runtime::ui::{FlexAxis, UiKind, UiNode, UiStyle, layout_ui};
+    use ganbate_runtime::world_props::DynamicPropShape;
     use ganbate_runtime::{DEFAULT_FIXED_DT, StageRuntime};
 
     pub fn run(
@@ -422,6 +423,7 @@ mod open_world {
             FoliageRule::highland_lantern_stone(),
         ];
         stage.attach_open_world_terrain(terrain, rules, StreamingConfig::default(), 2026)?;
+        let _ = stage.populate_island_landmarks();
         stage.spawn_player(
             "player",
             [0.0, 2.35, 0.0],
@@ -459,10 +461,11 @@ mod open_world {
         let (mut dragging, mut last_ptr) = (false, None::<(i32, i32)>);
         let mut seconds = 0.0f32;
         let mut frames = 0u64;
+        let mut prop_seq = 0u32;
         let mut last = Instant::now();
 
         println!(
-            "Ganbate Open-World | {} | WASD move | Shift sprint | Space jump | B sculpt ridge | Y weather | T/G time | Drag/Arrows look | Esc quit",
+            "Ganbate Open-World | {} | WASD move | Shift sprint | Space jump | B sculpt ridge | P drop physics boulder | Y weather | T/G time | Drag/Arrows look | Esc quit",
             device.name()
         );
 
@@ -484,6 +487,24 @@ mod open_world {
                                         snap.feet_position[2] - snap.facing_yaw_rad.cos() * 8.0;
                                     let _ =
                                         stage.sculpt_terrain(SculptBrush::Raise, fx, fz, 11.0, 3.5);
+                                }
+                            }
+                            Key::Char(b'p') => {
+                                if let Some(p) = stage.player() {
+                                    let snap = p.snapshot();
+                                    prop_seq += 1;
+                                    let fx =
+                                        snap.feet_position[0] + snap.facing_yaw_rad.sin() * 4.5;
+                                    let fz =
+                                        snap.feet_position[2] - snap.facing_yaw_rad.cos() * 4.5;
+                                    let fy = snap.feet_position[1] + 5.5;
+                                    let _ = stage.spawn_dynamic_prop(
+                                        format!("boulder_{prop_seq}"),
+                                        DynamicPropShape::Sphere { radius: 0.55 },
+                                        [fx, fy, fz],
+                                        [0.54, 0.52, 0.49, 1.0],
+                                        "matte",
+                                    );
                                 }
                             }
                             Key::Char(b'y') => {
