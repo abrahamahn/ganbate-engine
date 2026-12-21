@@ -31,6 +31,8 @@ mod props;
 mod renderer;
 mod scene;
 pub mod sky;
+pub mod stage_bridge;
+pub mod ui_overlay;
 
 pub use lights::{
     GameLight, LightDesc, MAX_GAME_LIGHTS, MAX_SHADOW_CONE, MAX_SHADOWED_LIGHTS, SpotCone,
@@ -46,3 +48,5 @@ pub use props::{
 };
 pub use renderer::{FrameStats, Output, Quality, Renderer, compose_shader};
 pub use sky::{Environment, Palette, SkyKey, TimeOfDay, Weather};
+pub use stage_bridge::{StageGpuStats, StageRendererBridge};
+pub use ui_overlay::UiOverlayRenderer;

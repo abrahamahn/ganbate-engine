@@ -176,11 +176,14 @@ pub fn layout_ui(
     anchors: &[ProjectedAnchor],
 ) -> UiLayoutOutput {
     let mut out = UiLayoutOutput::default();
+    let (iw, ih) = intrinsic_size(root);
+    let max_w = (viewport_w - 32.0).max(64.0);
+    let max_h = (viewport_h - 32.0).max(48.0);
     let origin = UiRect {
         x: 16.0,
         y: 16.0,
-        w: root.style.width.unwrap_or((viewport_w - 32.0).max(64.0)),
-        h: root.style.height.unwrap_or((viewport_h - 32.0).max(48.0)),
+        w: root.style.width.map_or(iw, |w| w.max(iw)).min(max_w),
+        h: root.style.height.unwrap_or(ih).min(max_h),
     };
     layout_node(root, origin, viewport_w, viewport_h, anchors, &mut out);
     out

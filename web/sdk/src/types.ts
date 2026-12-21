@@ -850,6 +850,22 @@ export interface GanbateSpawnPrefabRequest {
   readonly overrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
+export interface GanbateStageGpuStats {
+  readonly gpu_cells: number;
+  readonly gpu_foliage_instances: number;
+  readonly gpu_particles: number;
+  readonly terrain_revision: number;
+}
+
+export interface GanbateStageAudioOutput {
+  /** Resumes browser AudioContext (call from a user gesture). */
+  resume(): Promise<void>;
+  /** Stops pulling stereo PCM from Rust and closes the audio output. */
+  dispose(): void;
+  /** Whether the WebAudio output stream is actively running. */
+  isRunning(): boolean;
+}
+
 /** Unified pure-Rust `ganbate-runtime` (`StageRuntime`) running inside `ganbate_web.wasm`. */
 export interface GanbateStageRuntime {
   reset(fixedDt?: number): void;
@@ -899,5 +915,30 @@ export interface GanbateStageRuntime {
     targetY?: number,
   ): number;
   terrainHeight(x: number, z: number): number;
+  /**
+   * Synchronizes `StageRuntime` (streamed terrain cells, biome splatmap, water, instanced foliage,
+   * 3D player rig + Verlet scarf, and VFX billboards) directly into the live WebGPU/WebGL 2 `Renderer`.
+   */
+  syncRenderer(syncCamera?: boolean): GanbateStageGpuStats;
+  /** Releases GPU props owned by the stage-to-renderer bridge without stopping the renderer. */
+  clearRenderer(): void;
+  /** Triggers a spatial/bus audio cue directly in `ganbate-audio`'s stereo `VoicePool`. */
+  triggerAudio(
+    bus: string,
+    cue: string,
+    gainDb?: number,
+    pitchSemitones?: number,
+  ): { readonly bus: string; readonly cue: string; readonly active: boolean };
+  /** Spawns a world-space VFX emitter instance from a registered `ganbate.vfx/1` asset. */
+  spawnVfx(
+    instanceId: string,
+    assetId: string,
+    position: readonly [number, number, number],
+    scale?: number,
+  ): void;
+  /** Active sample rate (Hz) of `ganbate-audio`'s stereo mixer. */
+  audioSampleRate(): number;
+  /** Pulls `frames` interleaved stereo `Float32Array` PCM samples (`[L0, R0, ...]`) from `ganbate-audio`. */
+  pullAudioPcm(frames?: number): Float32Array;
   dispose(): void;
 }

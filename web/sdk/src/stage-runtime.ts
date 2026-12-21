@@ -2,6 +2,8 @@ import { scratchFor, type WasmScratch } from './graph-solver.ts';
 import type { GanbateWasmExports } from './internal-types.ts';
 import type {
   GanbateSpawnPrefabRequest,
+  GanbateStageAudioOutput,
+  GanbateStageGpuStats,
   GanbateStageRuntime,
   GanbateStageTickReport,
 } from './types.ts';
@@ -37,6 +39,12 @@ export function stageCalls(
     | 'ganbate_stage_init_open_world_island'
     | 'ganbate_stage_sculpt_terrain'
     | 'ganbate_stage_terrain_height'
+    | 'ganbate_stage_sync_renderer'
+    | 'ganbate_stage_clear_renderer'
+    | 'ganbate_stage_trigger_audio'
+    | 'ganbate_stage_spawn_vfx'
+    | 'ganbate_stage_audio_sample_rate'
+    | 'ganbate_stage_audio_pull_pcm'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -200,6 +208,60 @@ export function stageCalls(
       const fn = reqExport(x.ganbate_stage_terrain_height, 'ganbate_stage_terrain_height');
       return fn(tx, tz);
     },
+    syncRenderer(syncCamera = true) {
+      const fn = reqExport(x.ganbate_stage_sync_renderer, 'ganbate_stage_sync_renderer');
+      return readJson<GanbateStageGpuStats>(fn(syncCamera ? 1 : 0), 'stage.syncRenderer');
+    },
+    clearRenderer() {
+      const fn = reqExport(x.ganbate_stage_clear_renderer, 'ganbate_stage_clear_renderer');
+      readJson(fn(), 'stage.clearRenderer');
+    },
+    triggerAudio(bus, cue, gainDb = -3.0, pitchSemitones = 0.0) {
+      const fn = reqExport(x.ganbate_stage_trigger_audio, 'ganbate_stage_trigger_audio');
+      const [busB, cueB] = [encoder.encode(bus), encoder.encode(cue)];
+      const [busP, cueP] = scratch.place(busB, cueB);
+      return readJson(
+        fn(busP, busB.byteLength, cueP, cueB.byteLength, gainDb, pitchSemitones),
+        'stage.triggerAudio',
+      );
+    },
+    spawnVfx(instanceId, assetId, position, scale = 1.0) {
+      const fn = reqExport(x.ganbate_stage_spawn_vfx, 'ganbate_stage_spawn_vfx');
+      const [instB, assetB] = [encoder.encode(instanceId), encoder.encode(assetId)];
+      const [instP, assetP] = scratch.place(instB, assetB);
+      readJson(
+        fn(
+          instP,
+          instB.byteLength,
+          assetP,
+          assetB.byteLength,
+          position[0],
+          position[1],
+          position[2],
+          scale,
+        ),
+        'stage.spawnVfx',
+      );
+    },
+    audioSampleRate() {
+      const fn = reqExport(
+        x.ganbate_stage_audio_sample_rate,
+        'ganbate_stage_audio_sample_rate',
+      );
+      return fn();
+    },
+    pullAudioPcm(frames = 512) {
+      const fn = reqExport(x.ganbate_stage_audio_pull_pcm, 'ganbate_stage_audio_pull_pcm');
+      const clamped = Math.max(1, Math.min(4096, Math.trunc(frames)));
+      const outPtr = scratch.reserve(clamped * 2 * 4);
+      const writtenFrames = fn(outPtr, clamped);
+      const out = new Float32Array(writtenFrames * 2);
+      const view = new DataView(x.memory.buffer, outPtr, writtenFrames * 2 * 4);
+      for (let i = 0; i < writtenFrames * 2; i++) {
+        out[i] = view.getFloat32(i * 4, true);
+      }
+      return out;
+    },
     dispose() {
       scratch.free();
     },
@@ -235,4 +297,96 @@ export async function createStageRuntime({
   const runtime = stageCalls(x, scratchFor(x));
   runtime.reset(fixedDt);
   return runtime;
+}
+
+/**
+ * Streams live stereo `f32` PCM blocks mixed by `ganbate-audio`'s pure-Rust `VoicePool`
+ * straight into browser WebAudio (`AudioContext` + scheduled `AudioBufferSourceNode` blocks,
+ * zero external JS DSP dependencies).
+ */
+export function createStageAudioOutput(
+  stage: Pick<GanbateStageRuntime, 'audioSampleRate' | 'pullAudioPcm'>,
+  options?: { readonly blockFrames?: number; readonly gain?: number },
+): GanbateStageAudioOutput {
+  const sampleRate = Math.max(8_000, stage.audioSampleRate());
+  const blockFrames = Math.max(256, Math.min(4096, Math.trunc(options?.blockFrames ?? 1024)));
+  const AudioCtor = (
+    globalThis as unknown as {
+      AudioContext?: typeof AudioContext;
+      webkitAudioContext?: typeof AudioContext;
+    }
+  ).AudioContext ??
+    (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+  let ctx: AudioContext | null = null;
+  let gainNode: GainNode | null = null;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let nextTime = 0;
+  let disposed = false;
+
+  const pump = () => {
+    if (disposed || !ctx || !gainNode || ctx.state !== 'running') return;
+    const lookaheadS = (blockFrames / sampleRate) * 2.5;
+    if (nextTime < ctx.currentTime) nextTime = ctx.currentTime + 0.02;
+    while (nextTime < ctx.currentTime + lookaheadS) {
+      const interleaved = stage.pullAudioPcm(blockFrames);
+      const frames = Math.floor(interleaved.length / 2);
+      if (frames <= 0) break;
+      let peak = 0;
+      for (let i = 0; i < interleaved.length; i++) {
+        const a = Math.abs(interleaved[i] ?? 0);
+        if (a > peak) peak = a;
+      }
+      const dur = frames / sampleRate;
+      if (peak > 1e-5) {
+        const buf = ctx.createBuffer(2, frames, sampleRate);
+        const left = buf.getChannelData(0);
+        const right = buf.getChannelData(1);
+        for (let i = 0; i < frames; i++) {
+          left[i] = interleaved[i * 2] ?? 0;
+          right[i] = interleaved[i * 2 + 1] ?? 0;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(gainNode);
+        src.start(nextTime);
+      }
+      nextTime += dur;
+    }
+  };
+
+  return {
+    async resume() {
+      if (disposed || !AudioCtor) return;
+      if (!ctx) {
+        ctx = new AudioCtor({ sampleRate });
+        gainNode = ctx.createGain();
+        gainNode.gain.value = options?.gain ?? 0.85;
+        gainNode.connect(ctx.destination);
+      }
+      if (ctx.state !== 'running') {
+        await ctx.resume();
+      }
+      if (!timer) {
+        const intervalMs = Math.max(12, Math.floor(((blockFrames / sampleRate) * 1000) * 0.5));
+        timer = setInterval(pump, intervalMs);
+      }
+      pump();
+    },
+    isRunning() {
+      return !disposed && ctx?.state === 'running';
+    },
+    dispose() {
+      disposed = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (ctx) {
+        void ctx.close().catch(() => {});
+        ctx = null;
+        gainNode = null;
+      }
+    },
+  };
 }

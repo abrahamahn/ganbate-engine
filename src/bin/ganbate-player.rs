@@ -12,11 +12,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut limit, mut scene_path) = (None, None);
     let mut look_path: Option<String> = None;
     let mut high = false;
+    let mut open_world_mode = false;
     let mut size = (1600u32, 900u32);
     while let Some(flag) = args.next_arg() {
         match flag.as_str() {
             "--look" => look_path = Some(args.value(&flag)?),
             "--high" => high = true,
+            "--open-world" => open_world_mode = true,
             "--size" => size = args.size_wxh(&flag)?,
             "--frames" => {
                 let n = args.parsed::<u64>(&flag)?;
@@ -28,14 +30,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--scene" => scene_path = Some(args.value(&flag)?),
             "--help" => {
                 println!(
-                    "ganbate-player [--frames N] [--scene world.gbew] [--look look.json] [--high] [--size WxH]\n\
-                     Without a Look file or materials: Space or click pauses, arrows orbit, Esc closes.\n{}",
+                    "ganbate-player [--open-world] [--frames N] [--scene world.gbew] [--look look.json] [--high] [--size WxH]\n\
+                     Without a Look file or materials: Space or click pauses, arrows orbit, Esc closes.\n\
+                     With --open-world: launches pure-Rust playable island (WASD move, Shift sprint, Space jump, B sculpt ridge, drag/arrows look).\n{}",
                     stylized::HELP
                 );
                 return Ok(());
             }
             _ => return Err(format!("unknown option {flag}").into()),
         }
+    }
+    if open_world_mode {
+        return open_world::run(look_path.as_deref(), limit, high, size);
     }
     if let Some(p) = &scene_path {
         let world = load_world(Path::new(p))?;
@@ -353,6 +359,291 @@ Shift faster, 1-9 views, T/G time +/-, C day cycle, Y next weather, P pause moti
         if let Some(e) = errors.first() {
             return Err(e.clone().into());
         }
+        Ok(())
+    }
+}
+
+/// Interactive native open-world playable mode (`--open-world`, M7 zero-TS native parity).
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod open_world {
+    use std::collections::HashSet;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use ganbate_engine::cli::load_look_or_default;
+    use ganbate_engine::gpu::Device;
+    use ganbate_engine::render::{
+        Environment, Output, Quality, Renderer, StageRendererBridge, TimeOfDay, UiOverlayRenderer,
+        View, Weather,
+    };
+    use ganbate_engine::window::{Event, Key, Window};
+    use ganbate_engine::world::World;
+    use ganbate_physics::character::CharacterSettings;
+    use ganbate_runtime::animgraph::SpringChain;
+    use ganbate_runtime::character::LocomotionConfig;
+    use ganbate_runtime::foliage::FoliageRule;
+    use ganbate_runtime::input::Action;
+    use ganbate_runtime::streaming::StreamingConfig;
+    use ganbate_runtime::terrain::{SculptBrush, TerrainField};
+    use ganbate_runtime::ui::{FlexAxis, UiKind, UiNode, UiStyle, layout_ui};
+    use ganbate_runtime::{DEFAULT_FIXED_DT, StageRuntime};
+
+    pub fn run(
+        look_path: Option<&str>,
+        limit: Option<u64>,
+        high: bool,
+        size: (u32, u32),
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let file = load_look_or_default(look_path.map(Path::new))?;
+        let window = Window::new("Ganbate Open-World (Pure Rust)", size.0, size.1)?;
+        let mut device = Device::for_window(&window)?;
+        let quality = if high {
+            Quality::still()
+        } else {
+            Quality::realtime()
+        };
+        let (surface_size, surface_format) = (device.surface_size(), device.surface_format());
+        let world = World::default();
+        let mut renderer = Renderer::new(
+            &mut device,
+            &world,
+            file.look.clone(),
+            quality,
+            surface_size,
+            Output::Surface(surface_format),
+        )?;
+
+        let mut stage = StageRuntime::new(DEFAULT_FIXED_DT);
+        let terrain = TerrainField::generate_coastal_island(65, 65, 4.0, 2026)?;
+        let rules = vec![
+            FoliageRule::coastal_cherry_tree(),
+            FoliageRule::meadow_grass_tuft(),
+            FoliageRule::coastal_boulder(),
+            FoliageRule::highland_lantern_stone(),
+        ];
+        stage.attach_open_world_terrain(terrain, rules, StreamingConfig::default(), 2026)?;
+        stage.spawn_player(
+            "player",
+            [0.0, 2.35, 0.0],
+            CharacterSettings::default(),
+            LocomotionConfig::default(),
+        );
+        stage.anim_graph_mut().add_spring_chain(SpringChain::new(
+            "traveler_scarf",
+            [0.0, 3.8, 0.0],
+            3,
+            0.18,
+            24.0,
+            0.12,
+        ));
+        let _ = stage.step_fixed(16);
+
+        let mut bridge = StageRendererBridge::new();
+        let mut hud = UiOverlayRenderer::default();
+        let mut time = TimeOfDay {
+            hours: 16.5,
+            day_of_year: 112.0,
+            latitude_deg: 35.0,
+            ..TimeOfDay::default()
+        };
+        let presets = Weather::PRESETS;
+        let mut weather_idx = 0usize;
+        let mut weather = Weather {
+            clouds: 0.25,
+            rain: 0.0,
+            mist: 0.06,
+            wind: 1.4,
+            petals: 0.35,
+        };
+        let mut held: HashSet<Key> = HashSet::new();
+        let (mut dragging, mut last_ptr) = (false, None::<(i32, i32)>);
+        let mut seconds = 0.0f32;
+        let mut frames = 0u64;
+        let mut last = Instant::now();
+
+        println!(
+            "Ganbate Open-World | {} | WASD move | Shift sprint | Space jump | B sculpt ridge | Y weather | T/G time | Drag/Arrows look | Esc quit",
+            device.name()
+        );
+
+        'frames: loop {
+            while let Some(event) = window.poll() {
+                match event {
+                    Event::Close | Event::Pressed(Key::Escape) => break 'frames,
+                    Event::Pressed(k) => {
+                        if !held.insert(k) {
+                            continue;
+                        }
+                        match k {
+                            Key::Char(b'b') => {
+                                if let Some(p) = stage.player() {
+                                    let snap = p.snapshot();
+                                    let fx =
+                                        snap.feet_position[0] + snap.facing_yaw_rad.sin() * 8.0;
+                                    let fz =
+                                        snap.feet_position[2] - snap.facing_yaw_rad.cos() * 8.0;
+                                    let _ =
+                                        stage.sculpt_terrain(SculptBrush::Raise, fx, fz, 11.0, 3.5);
+                                }
+                            }
+                            Key::Char(b'y') => {
+                                weather_idx = (weather_idx + 1) % presets.len();
+                                weather = Weather::preset(presets[weather_idx]).unwrap_or(weather);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Event::Released(k) => {
+                        held.remove(&k);
+                    }
+                    Event::Clicked(x, y) => {
+                        dragging = true;
+                        last_ptr = Some((x, y));
+                    }
+                    Event::Unclicked(..) => dragging = false,
+                    Event::Focus(false) => {
+                        held.clear();
+                        dragging = false;
+                    }
+                    Event::Pointer(x, y) => {
+                        if dragging && let Some((px, py)) = last_ptr {
+                            stage.add_look_delta((x - px) as f32 * 0.005, (y - py) as f32 * 0.004);
+                        }
+                        last_ptr = Some((x, y));
+                    }
+                    _ => {}
+                }
+            }
+
+            let now = Instant::now();
+            let dt = (now - last).as_secs_f32().min(0.05);
+            last = now;
+            seconds += dt;
+
+            let down = |k: Key| held.contains(&k);
+            stage.set_action(Action::MoveForward, down(Key::Char(b'w')));
+            stage.set_action(Action::MoveBackward, down(Key::Char(b's')));
+            stage.set_action(Action::MoveLeft, down(Key::Char(b'a')));
+            stage.set_action(Action::MoveRight, down(Key::Char(b'd')));
+            stage.set_action(Action::Sprint, down(Key::Shift));
+            stage.set_action(Action::Jump, down(Key::Space));
+            if down(Key::Left) {
+                stage.add_look_delta(-1.8 * dt, 0.0);
+            }
+            if down(Key::Right) {
+                stage.add_look_delta(1.8 * dt, 0.0);
+            }
+            if down(Key::Up) {
+                stage.add_look_delta(0.0, -1.2 * dt);
+            }
+            if down(Key::Down) {
+                stage.add_look_delta(0.0, 1.2 * dt);
+            }
+            if down(Key::Char(b't')) {
+                time.hours = (time.hours + 1.5 * dt).rem_euclid(24.0);
+            }
+            if down(Key::Char(b'g')) {
+                time.hours = (time.hours - 1.5 * dt).rem_euclid(24.0);
+            }
+
+            let report = stage.advance(dt);
+            if !window.visible() {
+                std::thread::sleep(Duration::from_millis(24));
+                continue;
+            }
+            let Some(frame) = device.acquire()? else {
+                std::thread::sleep(Duration::from_millis(16));
+                continue;
+            };
+            let surface = device.surface_size();
+            if surface != renderer.size() {
+                renderer.resize(&mut device, surface)?;
+            }
+
+            let stats = bridge.sync(&mut device, &mut renderer, &stage, &report)?;
+            let view = View {
+                name: "open_world".into(),
+                eye: report.camera.eye,
+                target: report.camera.target,
+                up: report.camera.up,
+                fov: report.camera.fov_y_deg,
+                near: report.camera.near,
+                ..View::default()
+            };
+            let speed = report.character.map_or(0.0, |c| c.horizontal_speed);
+            let anim = report
+                .anim_graph
+                .as_ref()
+                .map_or("idle", |a| a.state.as_str());
+            let ui_tree = UiNode {
+                id: "hud".into(),
+                kind: UiKind::Panel,
+                style: UiStyle {
+                    axis: FlexAxis::Column,
+                    width: Some(380.0),
+                    ..UiStyle::default()
+                },
+                children: vec![
+                    UiNode {
+                        id: "title".into(),
+                        kind: UiKind::Label {
+                            text: format!(
+                                "GANBATE OPEN-WORLD · {} ({:.1} M/S)",
+                                anim.to_ascii_uppercase(),
+                                speed
+                            ),
+                        },
+                        style: UiStyle::default(),
+                        children: Vec::new(),
+                    },
+                    UiNode {
+                        id: "stream".into(),
+                        kind: UiKind::Label {
+                            text: format!(
+                                "CELLS: {} GPU · FOLIAGE: {} · REV: {}",
+                                stats.gpu_cells,
+                                stats.gpu_foliage_instances,
+                                stats.terrain_revision
+                            ),
+                        },
+                        style: UiStyle::default(),
+                        children: Vec::new(),
+                    },
+                ],
+            };
+            let layout = layout_ui(
+                &ui_tree,
+                surface.0 as f32,
+                surface.1 as f32,
+                &report.anchors,
+            );
+            hud.sync(
+                &mut device,
+                &mut renderer,
+                &view,
+                &layout,
+                (surface.0 as f32, surface.1 as f32),
+            )?;
+
+            let env = Environment::resolve(&time, &weather, &renderer.look().palette, seconds);
+            let mut enc = device.encoder();
+            renderer.encode(
+                &mut device,
+                &mut enc,
+                &view,
+                &env,
+                [0.0, 0.0],
+                0,
+                Some(frame),
+            )?;
+            device.present(enc)?;
+            frames += 1;
+            if limit.is_some_and(|n| frames >= n) {
+                break;
+            }
+        }
+        hud.destroy(&mut device, &mut renderer);
+        bridge.destroy(&mut device, &mut renderer);
         Ok(())
     }
 }

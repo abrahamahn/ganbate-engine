@@ -9,16 +9,18 @@ use std::collections::BTreeMap;
 
 use ganbate_engine::json::{self, Value};
 use ganbate_physics::character::CharacterSettings;
+use ganbate_runtime::animgraph::SpringChain;
 use ganbate_runtime::character::LocomotionConfig;
 use ganbate_runtime::foliage::FoliageRule;
 use ganbate_runtime::input::Action;
 use ganbate_runtime::math::CameraFrame;
 use ganbate_runtime::streaming::StreamingConfig;
 use ganbate_runtime::terrain::{SculptBrush, TerrainField};
-use ganbate_runtime::{DEFAULT_FIXED_DT, StageRuntime, snapshot};
+use ganbate_runtime::{DEFAULT_FIXED_DT, StageRuntime, StageTickReport, snapshot};
 
 thread_local! {
     static STAGE: RefCell<StageRuntime> = RefCell::new(StageRuntime::new(DEFAULT_FIXED_DT));
+    static LAST_REPORT: RefCell<Option<StageTickReport>> = const { RefCell::new(None) };
     static OUTCOME: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -60,6 +62,7 @@ pub extern "C" fn ganbate_stage_reset(fixed_dt: f32) -> u32 {
     STAGE.with(|cell| {
         *cell.borrow_mut() = StageRuntime::new(fixed_dt);
     });
+    LAST_REPORT.with(|cell| *cell.borrow_mut() = None);
     keep_ok(Value::Object(BTreeMap::from([(
         "ok".to_string(),
         Value::Bool(true),
@@ -197,6 +200,7 @@ pub unsafe extern "C" fn ganbate_stage_scrub_sequence(
         STAGE.with(|cell| {
             let mut rt = cell.borrow_mut();
             let report = rt.scrub_sequence(id, time_ms)?;
+            LAST_REPORT.with(|r| *r.borrow_mut() = Some(report.clone()));
             if include_entities != 0 {
                 let ents = rt.ordered_entities();
                 snapshot::report_to_compact_json(&report, Some(&ents))
@@ -278,6 +282,7 @@ pub extern "C" fn ganbate_stage_step_fixed(steps: u32, include_entities: u32) ->
     keep_json(STAGE.with(|cell| {
         let mut rt = cell.borrow_mut();
         let report = rt.step_fixed(steps);
+        LAST_REPORT.with(|r| *r.borrow_mut() = Some(report.clone()));
         if include_entities != 0 {
             let ents = rt.ordered_entities();
             snapshot::report_to_compact_json(&report, Some(&ents))
@@ -292,6 +297,7 @@ pub extern "C" fn ganbate_stage_advance(dt_s: f32, include_entities: u32) -> u32
     keep_json(STAGE.with(|cell| {
         let mut rt = cell.borrow_mut();
         let report = rt.advance(dt_s);
+        LAST_REPORT.with(|r| *r.borrow_mut() = Some(report.clone()));
         if include_entities != 0 {
             let ents = rt.ordered_entities();
             snapshot::report_to_compact_json(&report, Some(&ents))
@@ -324,12 +330,23 @@ pub unsafe extern "C" fn ganbate_stage_spawn_player(
     keep_json((|| {
         let id = utf8_str(id_raw, "player id")?;
         STAGE.with(|cell| {
-            cell.borrow_mut().spawn_player(
+            let mut rt = cell.borrow_mut();
+            rt.spawn_player(
                 id,
                 [x, y, z],
                 CharacterSettings::default(),
                 LocomotionConfig::default(),
             );
+            if rt.anim_graph_mut().springs.is_empty() {
+                rt.anim_graph_mut().add_spring_chain(SpringChain::new(
+                    "traveler_scarf",
+                    [x, y + 1.4, z],
+                    3,
+                    0.18,
+                    24.0,
+                    0.12,
+                ));
+            }
         });
         json::to_compact(&Value::Object(BTreeMap::from([(
             "ok".to_string(),
@@ -443,11 +460,7 @@ pub extern "C" fn ganbate_stage_sculpt_terrain(
         };
         let new_h = STAGE.with(|cell| {
             let mut rt = cell.borrow_mut();
-            let t = rt
-                .terrain_mut()
-                .ok_or_else(|| "no open-world terrain attached".to_string())?;
-            t.sculpt_brush(brush, cx, cz, radius_m, strength);
-            Ok::<f32, String>(t.height_at(cx, cz))
+            rt.sculpt_terrain(brush, cx, cz, radius_m, strength)
         })?;
         json::to_compact(&Value::Object(BTreeMap::from([(
             "height".to_string(),
@@ -459,4 +472,137 @@ pub extern "C" fn ganbate_stage_sculpt_terrain(
 #[unsafe(no_mangle)]
 pub extern "C" fn ganbate_stage_terrain_height(x: f32, z: f32) -> f32 {
     STAGE.with(|cell| cell.borrow().terrain().map_or(0.0, |t| t.height_at(x, z)))
+}
+
+/// Synchronizes `STAGE` (streamed terrain cells, biome splatmap, water, foliage, player rig,
+/// Verlet scarf, and VFX particle billboards) directly into the active GPU `Renderer`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_sync_renderer(sync_camera: u32) -> u32 {
+    keep_json((|| {
+        let report = LAST_REPORT
+            .with(|cell| cell.borrow().clone())
+            .unwrap_or_else(|| STAGE.with(|cell| cell.borrow_mut().step_fixed(0)));
+        let stats = STAGE.with(|cell| {
+            let rt = cell.borrow();
+            crate::runtime::sync_stage_to_renderer(&rt, &report, sync_camera != 0)
+        })?;
+        json::to_compact(&Value::Object(BTreeMap::from([
+            (
+                "gpu_cells".to_string(),
+                Value::Number(stats.gpu_cells as f64),
+            ),
+            (
+                "gpu_foliage_instances".to_string(),
+                Value::Number(stats.gpu_foliage_instances as f64),
+            ),
+            (
+                "gpu_particles".to_string(),
+                Value::Number(stats.gpu_particles as f64),
+            ),
+            (
+                "terrain_revision".to_string(),
+                Value::Number(stats.terrain_revision as f64),
+            ),
+        ])))
+    })())
+}
+
+/// Releases all GPU props owned by the stage-to-renderer bridge without stopping the renderer.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_clear_renderer() -> u32 {
+    keep_json((|| {
+        crate::runtime::clear_stage_renderer()?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "ok".to_string(),
+            Value::Bool(true),
+        )])))
+    })())
+}
+
+/// Triggers a spatial or non-spatial audio cue directly in `ganbate-audio`'s `VoicePool`.
+///
+/// # Safety
+/// `bus` and `cue` must address `bus_len` and `cue_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_trigger_audio(
+    bus: *const u8,
+    bus_len: usize,
+    cue: *const u8,
+    cue_len: usize,
+    gain_db: f32,
+    pitch_semitones: f32,
+) -> u32 {
+    let (bus_raw, cue_raw) = unsafe { (bytes(bus, bus_len), bytes(cue, cue_len)) };
+    keep_json((|| {
+        let bus = utf8_str(bus_raw, "audio bus")?;
+        let cue = utf8_str(cue_raw, "audio cue")?;
+        let dispatched = STAGE.with(|cell| {
+            cell.borrow_mut()
+                .trigger_audio(bus, cue, gain_db, pitch_semitones, None)
+        });
+        json::to_compact(&Value::Object(BTreeMap::from([
+            ("bus".to_string(), Value::String(dispatched.bus)),
+            ("cue".to_string(), Value::String(dispatched.cue)),
+            (
+                "active".to_string(),
+                Value::Bool(dispatched.voice_handle.is_some()),
+            ),
+        ])))
+    })())
+}
+
+/// Spawns a world-space VFX emitter instance from a previously registered `ganbate.vfx/1` asset.
+///
+/// # Safety
+/// `inst` and `asset` must address `inst_len` and `asset_len` readable bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ganbate_stage_spawn_vfx(
+    inst: *const u8,
+    inst_len: usize,
+    asset: *const u8,
+    asset_len: usize,
+    x: f32,
+    y: f32,
+    z: f32,
+    scale: f32,
+) -> u32 {
+    let (inst_raw, asset_raw) = unsafe { (bytes(inst, inst_len), bytes(asset, asset_len)) };
+    keep_json((|| {
+        let inst = utf8_str(inst_raw, "vfx instance")?;
+        let asset = utf8_str(asset_raw, "vfx asset")?;
+        STAGE.with(|cell| {
+            cell.borrow_mut()
+                .spawn_vfx_at(inst, asset, [x, y, z], scale)
+        })?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "ok".to_string(),
+            Value::Bool(true),
+        )])))
+    })())
+}
+
+/// Returns the active sample rate (Hz) of `ganbate-audio`'s stereo mixer.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_audio_sample_rate() -> u32 {
+    STAGE.with(|cell| cell.borrow().audio_sample_rate())
+}
+
+/// Pulls up to `frames` stereo interleaved `f32` PCM frames (`frames * 2` floats) mixed by
+/// `ganbate-audio` into `out_ptr`, returning the number of stereo frames written.
+///
+/// # Safety
+/// `out_ptr` must address `frames * 2 * 4` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_audio_pull_pcm(out_ptr: *mut u8, frames: u32) -> u32 {
+    if out_ptr.is_null() || frames == 0 {
+        return 0;
+    }
+    let requested = (frames as usize).clamp(1, 4096);
+    let pcm = STAGE.with(|cell| cell.borrow_mut().pull_audio_pcm_interleaved(requested));
+    let out_bytes = unsafe { std::slice::from_raw_parts_mut(out_ptr, pcm.len() * 4) };
+    for (dst, sample) in out_bytes.chunks_exact_mut(4).zip(pcm.iter()) {
+        dst.copy_from_slice(&sample.to_le_bytes());
+    }
+    (pcm.len() / 2) as u32
 }

@@ -22,10 +22,12 @@ use ganbate_engine::anim::Pose;
 use ganbate_engine::assets::model::Model;
 use ganbate_engine::gpu::Device;
 use ganbate_engine::render::{
-    Environment, Focus, FrameStats, LookFile, Output, Quality, Renderer, TimeOfDay, View, Weather,
+    Environment, Focus, FrameStats, LookFile, Output, Quality, Renderer, StageGpuStats,
+    StageRendererBridge, TimeOfDay, View, Weather,
 };
 use ganbate_engine::world::World;
 use ganbate_engine::xr::{DEFAULT_IPD_METRES, FrameBudgetGovernor, compute_stereo_views};
+use ganbate_runtime::{StageRuntime, StageTickReport};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -49,6 +51,8 @@ struct Runtime {
     pending: Vec<Option<Model>>,
     /// Snapshotted poses per model instance for zero-copy in-Rust cross-fading.
     crossfade_from: HashMap<u32, Pose>,
+    /// Live GPU bridge synchronizing `StageRuntime` terrain, foliage, player rig, and VFX.
+    stage_bridge: StageRendererBridge,
 }
 
 impl Runtime {
@@ -257,6 +261,7 @@ fn start(world: &World, look: &[u8], quality: u32) -> Result<Runtime, String> {
         frames: 0,
         pending: vec![],
         crossfade_from: HashMap::new(),
+        stage_bridge: StageRendererBridge::new(),
     })
 }
 
@@ -265,10 +270,48 @@ fn start(world: &World, look: &[u8], quality: u32) -> Result<Runtime, String> {
 pub extern "C" fn ganbate_rt_stop() -> u32 {
     RT.with(|cell| {
         if let Some(mut rt) = cell.borrow_mut().take() {
+            rt.stage_bridge.destroy(&mut rt.device, &mut rt.renderer);
             rt.renderer.destroy_props(&mut rt.device);
         }
     });
     1
+}
+
+/// Synchronizes a live [`StageRuntime`] into the active WebGPU/WebGL 2 [`Renderer`].
+pub(crate) fn sync_stage_to_renderer(
+    runtime: &StageRuntime,
+    report: &StageTickReport,
+    sync_camera: bool,
+) -> Result<StageGpuStats, String> {
+    RT.with(|cell| match cell.borrow_mut().as_mut() {
+        None => Err("the engine is not started (ganbate_rt_start)".into()),
+        Some(rt) => {
+            let stats = rt
+                .stage_bridge
+                .sync(&mut rt.device, &mut rt.renderer, runtime, report)?;
+            if sync_camera {
+                rt.view.name.clear();
+                rt.view.name.push_str("stage");
+                rt.view.eye = report.camera.eye;
+                rt.view.target = report.camera.target;
+                rt.view.up = report.camera.up;
+                rt.view.fov = report.camera.fov_y_deg.clamp(10.0, 140.0);
+                rt.view.near = report.camera.near.max(0.05);
+            }
+            Ok(stats)
+        }
+    })
+}
+
+/// Releases all GPU props owned by [`StageRendererBridge`] without stopping the renderer.
+pub(crate) fn clear_stage_renderer() -> Result<(), String> {
+    RT.with(|cell| match cell.borrow_mut().as_mut() {
+        None => Ok(()),
+        Some(rt) => {
+            rt.stage_bridge.destroy(&mut rt.device, &mut rt.renderer);
+            Ok(())
+        }
+    })
 }
 
 /// Replaces the Look (the file's look block; its views, time and weather are ignored).

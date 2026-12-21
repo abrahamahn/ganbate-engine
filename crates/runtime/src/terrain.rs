@@ -46,6 +46,7 @@ pub struct TerrainField {
     pub origin_x: f32,
     pub origin_z: f32,
     pub sea_level_y: f32,
+    pub revision: u64,
     pub heights: Vec<f32>,
     pub splats: Vec<[f32; 4]>,
 }
@@ -74,6 +75,7 @@ impl TerrainField {
             origin_x: -half_x,
             origin_z: -half_z,
             sea_level_y: 0.0,
+            revision: 1,
             heights: vec![elevation_y; n],
             splats: vec![[0.0, 1.0, 0.0, 0.0]; n],
         };
@@ -234,6 +236,7 @@ impl TerrainField {
                 }
             }
         }
+        self.revision = self.revision.wrapping_add(1);
         self.recompute_splatmaps();
     }
 

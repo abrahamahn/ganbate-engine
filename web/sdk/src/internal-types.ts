@@ -296,4 +296,26 @@ export interface GanbateWasmExports {
     targetY: number,
   ): number;
   ganbate_stage_terrain_height?(x: number, z: number): number;
+  ganbate_stage_sync_renderer?(syncCamera: number): number;
+  ganbate_stage_clear_renderer?(): number;
+  ganbate_stage_trigger_audio?(
+    busPtr: number,
+    busLen: number,
+    cuePtr: number,
+    cueLen: number,
+    gainDb: number,
+    pitchSemitones: number,
+  ): number;
+  ganbate_stage_spawn_vfx?(
+    instPtr: number,
+    instLen: number,
+    assetPtr: number,
+    assetLen: number,
+    x: number,
+    y: number,
+    z: number,
+    scale: number,
+  ): number;
+  ganbate_stage_audio_sample_rate?(): number;
+  ganbate_stage_audio_pull_pcm?(outPtr: number, frames: number): number;
 }

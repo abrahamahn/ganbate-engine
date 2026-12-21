@@ -36,7 +36,7 @@ use ganbate_audio::SoundBank;
 use ganbate_core::json::Value;
 use ganbate_physics::character::CharacterSettings;
 use ganbate_physics::scene::{MAX_STEPS_PER_CALL, ScenePhysics};
-use ganbate_physics::{PhysicsWorld, Settings as PhysicsSettings};
+use ganbate_physics::{BodyId, PhysicsWorld, Settings as PhysicsSettings};
 use ganbate_seq::{EvaluatedSkeletalLayer, Sequence};
 use ganbate_vfx::{VfxAsset, VfxStats};
 
@@ -102,6 +102,7 @@ pub struct StageRuntime {
     last_character: Option<CharacterSnapshot>,
     last_anim_output: Option<AnimGraphOutput>,
     terrain: Option<TerrainField>,
+    terrain_body: Option<BodyId>,
     foliage_rules: Vec<FoliageRule>,
     streamer: Option<WorldPartitionStreamer>,
     world_seed: u64,
@@ -141,6 +142,7 @@ impl StageRuntime {
             last_character: None,
             last_anim_output: None,
             terrain: None,
+            terrain_body: None,
             foliage_rules: Vec::new(),
             streamer: None,
             world_seed: 1337,
@@ -400,6 +402,10 @@ impl StageRuntime {
         &mut self.anim_graph
     }
 
+    pub fn anim_graph_ref_springs(&self) -> Option<&Vec<crate::animgraph::SpringChain>> {
+        Some(&self.anim_graph.springs)
+    }
+
     pub fn spring_arm_mut(&mut self) -> Option<&mut SpringArmCamera> {
         self.spring_arm.as_mut()
     }
@@ -445,7 +451,10 @@ impl StageRuntime {
             });
         }
         if let Some(phys) = &mut self.physics {
-            terrain.attach_to_physics(&mut phys.world)?;
+            if let Some(old) = self.terrain_body.take() {
+                phys.world.destroy_body(old);
+            }
+            self.terrain_body = Some(terrain.attach_to_physics(&mut phys.world)?);
         }
         let mut streamer = WorldPartitionStreamer::new(streaming);
         let focus = self
@@ -469,8 +478,72 @@ impl StageRuntime {
         self.terrain.as_mut()
     }
 
+    /// Applies an interactive sculpting brush, invalidates affected streamed cell meshes, and
+    /// rebuilds the live `Shape::Heightfield` collider cleanly in `ganbate-physics`.
+    pub fn sculpt_terrain(
+        &mut self,
+        brush: crate::terrain::SculptBrush,
+        cx: f32,
+        cz: f32,
+        radius_m: f32,
+        strength: f32,
+    ) -> Result<f32, String> {
+        let Some(terrain) = self.terrain.as_mut() else {
+            return Err("no open-world terrain attached".into());
+        };
+        terrain.sculpt_brush(brush, cx, cz, radius_m, strength);
+        let new_h = terrain.height_at(cx, cz);
+        if let Some(phys) = self.physics.as_mut() {
+            if let Some(old) = self.terrain_body.take() {
+                phys.world.destroy_body(old);
+            }
+            self.terrain_body = Some(terrain.attach_to_physics(&mut phys.world)?);
+        }
+        if let Some(streamer) = self.streamer.as_mut() {
+            streamer.invalidate_all_cells();
+            let focus = self
+                .last_character
+                .map(|c| streamer.origin.local_to_world(c.feet_position))
+                .unwrap_or([0.0, 0.0, 0.0]);
+            self.last_stream =
+                Some(streamer.update(focus, terrain, &self.foliage_rules, self.world_seed));
+        }
+        Ok(new_h)
+    }
+
     pub fn streamer(&self) -> Option<&WorldPartitionStreamer> {
         self.streamer.as_ref()
+    }
+
+    pub fn audio_sample_rate(&self) -> u32 {
+        self.fx.sample_rate()
+    }
+
+    pub fn trigger_audio(
+        &mut self,
+        bus: &str,
+        cue: &str,
+        gain_db: f32,
+        pitch_semitones: f32,
+        world_pos: Option<Vec3>,
+    ) -> DispatchedAudioCue {
+        self.fx
+            .trigger_audio_cue(bus, cue, gain_db, pitch_semitones, world_pos)
+    }
+
+    pub fn spawn_vfx_at(
+        &mut self,
+        instance_id: impl Into<String>,
+        asset_id: &str,
+        world_origin: Vec3,
+        scale: f32,
+    ) -> Result<(), String> {
+        self.fx
+            .spawn_vfx(instance_id, asset_id, None, world_origin, scale)
+    }
+
+    pub fn pull_audio_pcm_interleaved(&mut self, block_frames: usize) -> Vec<f32> {
+        self.fx.pull_audio_pcm_interleaved(block_frames)
     }
 
     /// Collects all active world-space particles for renderer submission.

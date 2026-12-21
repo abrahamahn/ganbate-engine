@@ -190,6 +190,10 @@ impl WorldPartitionStreamer {
     /// Reconciles cell tiers around `focus_world` (`[x, y, z]` in `f64` meters), loading newly
     /// entered cells, promoting/demoting between `ActiveFull` and `HlodProxy`, and evicting far
     /// cells to keep RAM strictly bounded below `config.max_resident_bytes`.
+    pub fn invalidate_all_cells(&mut self) {
+        self.cells.clear();
+    }
+
     pub fn update(
         &mut self,
         focus_world: [f64; 3],

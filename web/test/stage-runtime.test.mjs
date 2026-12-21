@@ -280,6 +280,20 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     const jumping = stage.stepFixed(20, false);
     assert.equal(jumping.character?.grounded, false);
     assert.equal(jumping.character?.anim_state, 'airborne');
+
+    // Trigger a live spatial audio cue & pull real stereo f32 PCM mixed by ganbate-audio in WASM.
+    const sr = stage.audioSampleRate();
+    assert.ok(sr >= 22050 && sr <= 96000, `expected valid audio sample rate, got ${sr}`);
+    const trig = stage.triggerAudio('sfx', 'footstep_stone', -2.0, 0.0);
+    assert.equal(trig.active, true);
+    const pcm = stage.pullAudioPcm(512);
+    assert.equal(pcm.length, 1024);
+    let maxAmp = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const a = Math.abs(pcm[i]);
+      if (a > maxAmp) maxAmp = a;
+    }
+    assert.ok(maxAmp > 0.01, `expected non-silent Rust-mixed stereo PCM, got peak ${maxAmp}`);
   } finally {
     stage.dispose();
   }

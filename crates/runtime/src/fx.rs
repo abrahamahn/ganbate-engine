@@ -1,7 +1,7 @@
 //! Live deterministic VFX (`ganbate-vfx`) and Spatial Audio (`ganbate-audio`) subsystem ticked
 //! on the shared `StageRuntime` clock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use ganbate_audio::mixer::synthesize_fallback_take;
 use ganbate_audio::{
@@ -60,6 +60,7 @@ pub struct FxRuntime {
     audio_clips: BTreeMap<String, AudioBuffer>,
     voice_pool: VoicePool,
     sample_rate: u32,
+    pending_pcm: VecDeque<[f32; 2]>,
     last_audio_peak_db: f32,
     last_audio_frames_mixed: usize,
     next_burst_seq: u64,
@@ -81,6 +82,7 @@ impl FxRuntime {
             audio_clips: BTreeMap::new(),
             voice_pool,
             sample_rate,
+            pending_pcm: VecDeque::new(),
             last_audio_peak_db: -120.0,
             last_audio_frames_mixed: 0,
             next_burst_seq: 1,
@@ -242,6 +244,11 @@ impl FxRuntime {
             let meter = ganbate_audio::analyze_stereo_frames(&mixed.frames, 0.0);
             self.last_audio_peak_db = meter.peak_l_db.max(meter.peak_r_db);
             self.last_audio_frames_mixed += mixed.frames.len();
+            let max_ring = self.sample_rate as usize;
+            self.pending_pcm.extend(mixed.frames.iter().copied());
+            while self.pending_pcm.len() > max_ring {
+                self.pending_pcm.pop_front();
+            }
         } else {
             self.last_audio_peak_db = -120.0;
         }
@@ -261,6 +268,41 @@ impl FxRuntime {
 
     pub fn total_audio_frames_mixed(&self) -> usize {
         self.last_audio_frames_mixed
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Mixes `block_frames` stereo samples from `ganbate-audio`'s live [`VoicePool`] into
+    /// interleaved `[L0, R0, L1, R1, ...]` `f32` PCM ready for WebAudio or native OS audio output.
+    /// Drains any simulation-stepped frames first so audio never double-advances.
+    pub fn pull_audio_pcm_interleaved(&mut self, block_frames: usize) -> Vec<f32> {
+        let frames = block_frames.clamp(1, 4096);
+        let mut pcm = Vec::with_capacity(frames * 2);
+        let from_ring = self.pending_pcm.len().min(frames);
+        for _ in 0..from_ring {
+            if let Some([l, r]) = self.pending_pcm.pop_front() {
+                pcm.push(l.clamp(-1.0, 1.0));
+                pcm.push(r.clamp(-1.0, 1.0));
+            }
+        }
+        let rem = frames - from_ring;
+        if rem > 0 {
+            if self.voice_pool.active_voice_count() > 0 {
+                let mixed = self.voice_pool.render_block(rem);
+                let meter = ganbate_audio::analyze_stereo_frames(&mixed.frames, 0.0);
+                self.last_audio_peak_db = meter.peak_l_db.max(meter.peak_r_db);
+                self.last_audio_frames_mixed += mixed.frames.len();
+                for [l, r] in mixed.frames {
+                    pcm.push(l.clamp(-1.0, 1.0));
+                    pcm.push(r.clamp(-1.0, 1.0));
+                }
+            } else {
+                pcm.resize(frames * 2, 0.0);
+            }
+        }
+        pcm
     }
 
     /// Collects all world-space active particles across all emitters.
