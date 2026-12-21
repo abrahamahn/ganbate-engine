@@ -49,6 +49,10 @@ export function stageCalls(
     | 'ganbate_stage_raycast_terrain_screen'
     | 'ganbate_stage_populate_island_landmarks'
     | 'ganbate_stage_spawn_dynamic_prop'
+    | 'ganbate_stage_register_synth_recipe'
+    | 'ganbate_stage_synthesize_recipe'
+    | 'ganbate_stage_synthesize_reverb_impulse'
+    | 'ganbate_stage_pcm_copy'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -316,6 +320,60 @@ export function stageCalls(
         ),
         'stage.spawnDynamicProp',
       );
+    },
+    registerSynthRecipe(cueId, recipe) {
+      const fn = reqExport(
+        x.ganbate_stage_register_synth_recipe,
+        'ganbate_stage_register_synth_recipe',
+      );
+      const idB = encoder.encode(cueId);
+      const docB = toBytes(recipe);
+      const [idP, docP] = scratch.place(idB, docB);
+      const res = readJson<{ readonly frames: number }>(
+        fn(idP, idB.byteLength, docP, docB.byteLength),
+        'stage.registerSynthRecipe',
+      );
+      return res.frames;
+    },
+    synthesizeRecipe(recipe, sampleRate = 48_000, pitchRate = 1.0) {
+      const synthFn = reqExport(
+        x.ganbate_stage_synthesize_recipe,
+        'ganbate_stage_synthesize_recipe',
+      );
+      const copyFn = reqExport(x.ganbate_stage_pcm_copy, 'ganbate_stage_pcm_copy');
+      const docB = toBytes(recipe);
+      const [docP] = scratch.place(docB);
+      const frames = synthFn(docP, docB.byteLength, Math.trunc(sampleRate), pitchRate);
+      if (frames <= 0) {
+        throw new Error('stage.synthesizeRecipe returned 0 frames');
+      }
+      const totalFloats = frames * 2;
+      const outPtr = scratch.reserve(totalFloats * 4);
+      const written = copyFn(outPtr, totalFloats);
+      const out = new Float32Array(written);
+      const view = new DataView(x.memory.buffer, outPtr, written * 4);
+      for (let i = 0; i < written; i++) {
+        out[i] = view.getFloat32(i * 4, true);
+      }
+      return out;
+    },
+    synthesizeReverbImpulse(sampleRate = 48_000, seconds = 3.8, seed = 0x4741_4e42) {
+      const irFn = reqExport(
+        x.ganbate_stage_synthesize_reverb_impulse,
+        'ganbate_stage_synthesize_reverb_impulse',
+      );
+      const copyFn = reqExport(x.ganbate_stage_pcm_copy, 'ganbate_stage_pcm_copy');
+      const frames = irFn(Math.trunc(sampleRate), seconds, seed >>> 0);
+      if (frames <= 0) return new Float32Array(0);
+      const totalFloats = frames * 2;
+      const outPtr = scratch.reserve(totalFloats * 4);
+      const written = copyFn(outPtr, totalFloats);
+      const out = new Float32Array(written);
+      const view = new DataView(x.memory.buffer, outPtr, written * 4);
+      for (let i = 0; i < written; i++) {
+        out[i] = view.getFloat32(i * 4, true);
+      }
+      return out;
     },
     dispose() {
       scratch.free();

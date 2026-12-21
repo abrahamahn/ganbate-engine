@@ -333,4 +333,22 @@ export interface GanbateWasmExports {
     g: number,
     b: number,
   ): number;
+  ganbate_stage_register_synth_recipe?(
+    idPtr: number,
+    idLen: number,
+    docPtr: number,
+    docLen: number,
+  ): number;
+  ganbate_stage_synthesize_recipe?(
+    docPtr: number,
+    docLen: number,
+    sampleRate: number,
+    pitchRate: number,
+  ): number;
+  ganbate_stage_synthesize_reverb_impulse?(
+    sampleRate: number,
+    seconds: number,
+    seed: number,
+  ): number;
+  ganbate_stage_pcm_copy?(outPtr: number, maxFloats: number): number;
 }

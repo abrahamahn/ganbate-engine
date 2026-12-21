@@ -286,6 +286,14 @@ impl StageRuntime {
         self.register_vfx_asset(asset)
     }
 
+    pub fn register_synth_recipe_json(
+        &mut self,
+        cue_id: impl Into<String>,
+        bytes: &[u8],
+    ) -> Result<usize, String> {
+        self.fx.register_synth_recipe_json(cue_id, bytes)
+    }
+
     pub fn register_sequence_json(
         &mut self,
         id: impl Into<String>,

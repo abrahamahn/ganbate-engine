@@ -99,6 +99,20 @@ impl FxRuntime {
         self.audio_clips.insert(cue_id.into(), clip);
     }
 
+    /// Parses a declarative `SynthRecipe` JSON document, synthesizes deterministic stereo PCM
+    /// in pure Rust via `ganbate-audio`, and registers it as a playable clip under `cue_id`.
+    pub fn register_synth_recipe_json(
+        &mut self,
+        cue_id: impl Into<String>,
+        recipe_json: &[u8],
+    ) -> Result<usize, String> {
+        let recipe = ganbate_audio::SynthRecipe::from_json_bytes(recipe_json)?;
+        let clip = ganbate_audio::synthesize_recipe(&recipe, self.sample_rate, 1.0);
+        let frames = clip.frames.len();
+        self.audio_clips.insert(cue_id.into(), clip);
+        Ok(frames)
+    }
+
     pub fn spawn_vfx(
         &mut self,
         instance_id: impl Into<String>,
@@ -362,4 +376,37 @@ fn project_particle(
         rgba: p.rgba,
         additive,
     }
+}
+
+/// Synthesizes a declarative `SynthRecipe` JSON payload into interleaved stereo `[L0, R0, ...]`
+/// `f32` PCM via pure-Rust `ganbate-audio`.
+pub fn synthesize_recipe_interleaved(
+    recipe_json: &[u8],
+    sample_rate: u32,
+    pitch_rate: f32,
+) -> Result<Vec<f32>, String> {
+    let recipe = ganbate_audio::SynthRecipe::from_json_bytes(recipe_json)?;
+    let buf = ganbate_audio::synthesize_recipe(&recipe, sample_rate, pitch_rate);
+    let mut pcm = Vec::with_capacity(buf.frames.len() * 2);
+    for [l, r] in buf.frames {
+        pcm.push(l);
+        pcm.push(r);
+    }
+    Ok(pcm)
+}
+
+/// Synthesizes a deterministic stereo exponentially decaying room reverb impulse response into
+/// interleaved `[L0, R0, ...]` `f32` PCM via pure-Rust `ganbate-audio`.
+pub fn synthesize_reverb_impulse_interleaved(
+    sample_rate: u32,
+    seconds: f32,
+    seed: u64,
+) -> Vec<f32> {
+    let buf = ganbate_audio::synthesize_reverb_impulse(sample_rate, seconds, seed);
+    let mut pcm = Vec::with_capacity(buf.frames.len() * 2);
+    for [l, r] in buf.frames {
+        pcm.push(l);
+        pcm.push(r);
+    }
+    pcm
 }

@@ -312,6 +312,35 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
       boulderEnt.world_matrix[13] < 3.6 && boulderEnt.world_matrix[13] > 1.8,
       `dynamic boulder should land on y=2.0 terrain plateau, got y=${boulderEnt.world_matrix[13]}`,
     );
+
+    // Pure-Rust declarative procedural audio synth & stereo reverb impulse via WASM.
+    const synthFrames = stage.registerSynthRecipe('ui_chime', {
+      seed: 1337,
+      voices: [
+        { kind: 'noise', at: 0, duration: 0.025, peak: 0.25, filterType: 'bandpass', cutoff: 2400, cutoffEnd: 900, q: 2.0 },
+        { kind: 'pair', type: 'triangle', from: 660, to: 990, at: 0.01, duration: 0.14, peak: 0.35, spread: 8 },
+      ],
+    });
+    assert.ok(synthFrames > 6000, `expected >6000 frames synthesized, got ${synthFrames}`);
+    const synthPcm = stage.synthesizeRecipe(
+      {
+        seed: 7,
+        voices: [
+          { kind: 'tone', type: 'sine', from: 220, to: 110, at: 0, duration: 0.1, peak: 0.4 },
+        ],
+      },
+      24_000,
+      1.0,
+    );
+    assert.ok(synthPcm.length >= 4800, `expected stereo PCM length >= 4800, got ${synthPcm.length}`);
+    let synthPeak = 0;
+    for (let i = 0; i < synthPcm.length; i++) {
+      const a = Math.abs(synthPcm[i]);
+      if (a > synthPeak) synthPeak = a;
+    }
+    assert.ok(synthPeak > 0.15 && synthPeak <= 1.0, `expected audible synth peak, got ${synthPeak}`);
+    const irPcm = stage.synthesizeReverbImpulse(24_000, 0.5, 42);
+    assert.equal(irPcm.length, 24_000);
   } finally {
     stage.dispose();
   }

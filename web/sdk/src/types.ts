@@ -955,5 +955,15 @@ export interface GanbateStageRuntime {
     size?: number,
     rgb?: readonly [number, number, number],
   ): void;
+  /** Registers a declarative procedural synth recipe (`SynthRecipe`) under `cueId` in `ganbate-audio`. */
+  registerSynthRecipe(cueId: string, recipe: Record<string, unknown> | string): number;
+  /** Synthesizes a declarative procedural synth recipe into interleaved stereo `Float32Array` PCM in pure Rust. */
+  synthesizeRecipe(
+    recipe: Record<string, unknown> | string,
+    sampleRate?: number,
+    pitchRate?: number,
+  ): Float32Array;
+  /** Synthesizes a deterministic stereo room reverb impulse response (`Float32Array` interleaved stereo) in pure Rust. */
+  synthesizeReverbImpulse(sampleRate?: number, seconds?: number, seed?: number): Float32Array;
   dispose(): void;
 }

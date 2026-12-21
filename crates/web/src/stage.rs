@@ -23,6 +23,7 @@ thread_local! {
     static STAGE: RefCell<StageRuntime> = RefCell::new(StageRuntime::new(DEFAULT_FIXED_DT));
     static LAST_REPORT: RefCell<Option<StageTickReport>> = const { RefCell::new(None) };
     static OUTCOME: RefCell<String> = const { RefCell::new(String::new()) };
+    static PCM_OUT: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// # Safety
@@ -697,4 +698,91 @@ pub unsafe extern "C" fn ganbate_stage_spawn_dynamic_prop(
             Value::Bool(true),
         )])))
     })())
+}
+
+/// Registers a declarative procedural `SynthRecipe` JSON under `id` in `ganbate-audio`.
+///
+/// # Safety
+/// `id` and `doc` must address `id_len` and `doc_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_register_synth_recipe(
+    id: *const u8,
+    id_len: usize,
+    doc: *const u8,
+    doc_len: usize,
+) -> u32 {
+    let (id_raw, doc_raw) = unsafe { (bytes(id, id_len), bytes(doc, doc_len)) };
+    keep_json((|| {
+        let id = utf8_str(id_raw, "synth cue id")?;
+        let frames =
+            STAGE.with(|cell| cell.borrow_mut().register_synth_recipe_json(id, doc_raw))?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "frames".to_string(),
+            Value::Number(frames as f64),
+        )])))
+    })())
+}
+
+/// Synthesizes a declarative `SynthRecipe` JSON into `PCM_OUT` (interleaved stereo `f32`) and
+/// returns the total stereo frame count (`0` on error; inspect `ganbate_stage_result` on error).
+///
+/// # Safety
+/// `doc` must address `doc_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_synthesize_recipe(
+    doc: *const u8,
+    doc_len: usize,
+    sample_rate: u32,
+    pitch_rate: f32,
+) -> u32 {
+    let doc_raw = unsafe { bytes(doc, doc_len) };
+    match ganbate_runtime::fx::synthesize_recipe_interleaved(doc_raw, sample_rate, pitch_rate) {
+        Ok(pcm) => {
+            let frames = (pcm.len() / 2) as u32;
+            PCM_OUT.with(|cell| *cell.borrow_mut() = pcm);
+            frames
+        }
+        Err(err) => {
+            PCM_OUT.with(|cell| cell.borrow_mut().clear());
+            let _ = keep_json(Err(err));
+            0
+        }
+    }
+}
+
+/// Synthesizes a deterministic stereo room reverb impulse into `PCM_OUT` and returns stereo frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_synthesize_reverb_impulse(
+    sample_rate: u32,
+    seconds: f32,
+    seed: u32,
+) -> u32 {
+    let pcm = ganbate_runtime::fx::synthesize_reverb_impulse_interleaved(
+        sample_rate,
+        seconds,
+        u64::from(seed),
+    );
+    let frames = (pcm.len() / 2) as u32;
+    PCM_OUT.with(|cell| *cell.borrow_mut() = pcm);
+    frames
+}
+
+/// Copies up to `max_floats` `f32` samples from `PCM_OUT` into `out_ptr`, returning floats written.
+///
+/// # Safety
+/// `out_ptr` must address `max_floats * 4` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_pcm_copy(out_ptr: *mut u8, max_floats: u32) -> u32 {
+    if out_ptr.is_null() || max_floats == 0 {
+        return 0;
+    }
+    PCM_OUT.with(|cell| {
+        let pcm = cell.borrow();
+        let n = pcm.len().min(max_floats as usize);
+        let out_bytes = unsafe { std::slice::from_raw_parts_mut(out_ptr, n * 4) };
+        for (dst, sample) in out_bytes.chunks_exact_mut(4).zip(pcm.iter().take(n)) {
+            dst.copy_from_slice(&sample.to_le_bytes());
+        }
+        n as u32
+    })
 }

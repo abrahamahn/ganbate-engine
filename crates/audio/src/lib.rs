@@ -18,6 +18,7 @@ pub mod meter;
 pub mod mixer;
 pub mod schema;
 pub mod spatial;
+pub mod synth;
 
 pub use codec::{AudioBuffer, decode_audio, decode_qoa, decode_wav, encode_qoa, encode_wav_pcm16};
 pub use cooked::{
@@ -43,4 +44,8 @@ pub use schema::{
 };
 pub use spatial::{
     DistanceModel, Listener3D, SpatialEmitter3D, SpatialMixParams, evaluate_spatial_3d,
+};
+pub use synth::{
+    MAX_SYNTH_DURATION_S, SynthFilter, SynthRecipe, SynthVoice, SynthWave, synthesize_recipe,
+    synthesize_reverb_impulse,
 };

@@ -109,6 +109,21 @@ impl BiquadCoeffs {
         Self::normalize(b0, b1, b2, a0, a1, a2)
     }
 
+    pub fn bandpass(sample_rate: f64, freq_hz: f64, q: f64) -> Self {
+        let f0 = freq_hz.clamp(10.0, sample_rate * 0.495);
+        let qv = q.clamp(0.1, 24.0);
+        let w0 = 2.0 * PI * f0 / sample_rate;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * qv);
+        let b0 = alpha;
+        let b1 = 0.0;
+        let b2 = -alpha;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha;
+        Self::normalize(b0, b1, b2, a0, a1, a2)
+    }
+
     pub fn peaking(sample_rate: f64, freq_hz: f64, q: f64, gain_db: f64) -> Self {
         if gain_db.abs() < 1e-6 {
             return Self::bypass();
