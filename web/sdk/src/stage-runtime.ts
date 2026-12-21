@@ -53,6 +53,8 @@ export function stageCalls(
     | 'ganbate_stage_synthesize_recipe'
     | 'ganbate_stage_synthesize_reverb_impulse'
     | 'ganbate_stage_pcm_copy'
+    | 'ganbate_stage_eval_ballistic_burst'
+    | 'ganbate_stage_eval_flutter_drift'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -374,6 +376,69 @@ export function stageCalls(
         out[i] = view.getFloat32(i * 4, true);
       }
       return out;
+    },
+    evalBallisticBurst(packedInputs, ageS, camFacing) {
+      const fn = reqExport(
+        x.ganbate_stage_eval_ballistic_burst,
+        'ganbate_stage_eval_ballistic_burst',
+      );
+      const count = Math.floor(packedInputs.length / 20);
+      if (count <= 0) return { alive: 0, out: new Float32Array(0) };
+      const inBytes = new Uint8Array(
+        packedInputs.buffer,
+        packedInputs.byteOffset,
+        count * 20 * 4,
+      );
+      const outFloats = count * 12;
+      const totalBytes = inBytes.byteLength + outFloats * 4;
+      const basePtr = scratch.reserve(totalBytes);
+      new Uint8Array(x.memory.buffer, basePtr, inBytes.byteLength).set(inBytes);
+      const outPtr = basePtr + inBytes.byteLength;
+      const alive = fn(
+        basePtr,
+        count * 20,
+        ageS,
+        camFacing[0],
+        camFacing[1],
+        camFacing[2],
+        camFacing[3],
+        outPtr,
+        outFloats,
+      );
+      const out = new Float32Array(outFloats);
+      const view = new DataView(x.memory.buffer, outPtr, outFloats * 4);
+      for (let i = 0; i < outFloats; i++) out[i] = view.getFloat32(i * 4, true);
+      return { alive, out };
+    },
+    evalFlutterDrift(packedInputs, timeS, totalDurationS, fadeDurationS, groundY, drag = 2.2) {
+      const fn = reqExport(x.ganbate_stage_eval_flutter_drift, 'ganbate_stage_eval_flutter_drift');
+      const count = Math.floor(packedInputs.length / 13);
+      if (count <= 0) return { enabled: 0, out: new Float32Array(0) };
+      const inBytes = new Uint8Array(
+        packedInputs.buffer,
+        packedInputs.byteOffset,
+        count * 13 * 4,
+      );
+      const outFloats = count * 11;
+      const totalBytes = inBytes.byteLength + outFloats * 4;
+      const basePtr = scratch.reserve(totalBytes);
+      new Uint8Array(x.memory.buffer, basePtr, inBytes.byteLength).set(inBytes);
+      const outPtr = basePtr + inBytes.byteLength;
+      const enabled = fn(
+        basePtr,
+        count * 13,
+        timeS,
+        totalDurationS,
+        fadeDurationS,
+        groundY,
+        drag,
+        outPtr,
+        outFloats,
+      );
+      const out = new Float32Array(outFloats);
+      const view = new DataView(x.memory.buffer, outPtr, outFloats * 4);
+      for (let i = 0; i < outFloats; i++) out[i] = view.getFloat32(i * 4, true);
+      return { enabled, out };
     },
     dispose() {
       scratch.free();

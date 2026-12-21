@@ -351,4 +351,26 @@ export interface GanbateWasmExports {
     seed: number,
   ): number;
   ganbate_stage_pcm_copy?(outPtr: number, maxFloats: number): number;
+  ganbate_stage_eval_ballistic_burst?(
+    inPtr: number,
+    inFloats: number,
+    ageS: number,
+    qx: number,
+    qy: number,
+    qz: number,
+    qw: number,
+    outPtr: number,
+    outCap: number,
+  ): number;
+  ganbate_stage_eval_flutter_drift?(
+    inPtr: number,
+    inFloats: number,
+    timeS: number,
+    totalDurationS: number,
+    fadeDurationS: number,
+    groundY: number,
+    drag: number,
+    outPtr: number,
+    outCap: number,
+  ): number;
 }

@@ -18,6 +18,7 @@ pub mod anchor;
 pub mod animgraph;
 pub mod camera;
 pub mod character;
+pub mod choreography;
 pub mod foliage;
 pub mod fx;
 pub mod game_stage;
@@ -29,9 +30,10 @@ pub mod stage;
 pub mod streaming;
 pub mod terrain;
 pub mod ui;
+pub mod world_audio;
 pub mod world_props;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ganbate_audio::SoundBank;
 use ganbate_core::json::Value;
@@ -67,6 +69,16 @@ pub const DEFAULT_FIXED_DT: f32 = 1.0 / 160.0;
 /// Maximum fixed sub-steps executed in a single [`StageRuntime::advance`] call.
 pub const MAX_SUBSTEPS_PER_ADVANCE: u32 = MAX_STEPS_PER_CALL;
 
+/// Open-world landmark discovery state reported per tick when trigger volumes are active.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LandmarkStatus {
+    pub active_id: Option<String>,
+    pub active_label: Option<String>,
+    pub discovered: Vec<String>,
+    pub total: usize,
+    pub recent_events: Vec<TriggerEvent>,
+}
+
 /// Deterministic summary emitted after stepping [`StageRuntime`].
 #[derive(Clone, Debug)]
 pub struct StageTickReport {
@@ -86,6 +98,8 @@ pub struct StageTickReport {
     pub character: Option<CharacterSnapshot>,
     pub anim_graph: Option<AnimGraphOutput>,
     pub streaming: Option<StreamTelemetry>,
+    pub landmarks: Option<LandmarkStatus>,
+    pub physics_impacts: u64,
 }
 
 /// Unified pure-Rust game & simulation runtime shared across native desktop/mobile and WebAssembly.
@@ -117,8 +131,16 @@ pub struct StageRuntime {
     last_stream: Option<StreamTelemetry>,
     /// Live dynamic physics entities bound directly to `StageWorld` entities (`entity_id -> (BodyId, visual_scale)`).
     dynamic_entities: BTreeMap<String, (BodyId, Vec3)>,
+    /// Previous vertical kinematics `(prev_y, prev_vy, material_tag)` per dynamic prop for impact audio/VFX.
+    dynamic_kinematics: BTreeMap<String, (f32, f32, String)>,
     triggers: Vec<TriggerVolume>,
     last_trigger_events: Vec<TriggerEvent>,
+    discovered_landmarks: BTreeSet<String>,
+    footstep_stride_m: f32,
+    was_grounded: bool,
+    physics_impacts: u64,
+    world_audio_ready: bool,
+    world_vfx_seq: u64,
 }
 
 impl Default for StageRuntime {
@@ -160,9 +182,30 @@ impl StageRuntime {
             world_seed: 1337,
             last_stream: None,
             dynamic_entities: BTreeMap::new(),
+            dynamic_kinematics: BTreeMap::new(),
             triggers: Vec::new(),
             last_trigger_events: Vec::new(),
+            discovered_landmarks: BTreeSet::new(),
+            footstep_stride_m: 0.0,
+            was_grounded: true,
+            physics_impacts: 0,
+            world_audio_ready: false,
+            world_vfx_seq: 1,
         }
+    }
+
+    fn ensure_world_audio(&mut self) {
+        if !self.world_audio_ready {
+            world_audio::register_open_world_soundscape(&mut self.fx);
+            world_audio::register_open_world_vfx(&mut self.fx);
+            self.world_audio_ready = true;
+        }
+    }
+
+    fn spawn_world_vfx_burst(&mut self, asset_id: &str, pos: Vec3, scale: f32) {
+        self.world_vfx_seq += 1;
+        let id = format!("ow_{asset_id}_{}", self.world_vfx_seq);
+        let _ = self.fx.spawn_vfx(id, asset_id, None, pos, scale);
     }
 
     pub fn with_soundbank(mut self, bank: SoundBank, max_voices: usize) -> Self {
@@ -397,6 +440,8 @@ impl StageRuntime {
         };
         let (count, triggers) = populate_island_landmarks(&mut self.stage, terrain);
         self.triggers = triggers;
+        self.discovered_landmarks.clear();
+        self.ensure_world_audio();
         Ok(count)
     }
 
@@ -469,6 +514,8 @@ impl StageRuntime {
         );
         self.stage.set_world_matrix_override(&id, Some(scaled));
         self.stage.recompute_world_matrices();
+        self.dynamic_kinematics
+            .insert(id.clone(), (position[1], 0.0, material.to_string()));
         self.dynamic_entities.insert(id, (body, visual_scale));
         Ok(())
     }
@@ -623,6 +670,7 @@ impl StageRuntime {
         self.streamer = Some(streamer);
         self.world_seed = seed;
         self.last_stream = Some(tel);
+        self.ensure_world_audio();
         Ok(tel)
     }
 
@@ -664,6 +712,10 @@ impl StageRuntime {
             self.last_stream =
                 Some(streamer.update(focus, terrain, &self.foliage_rules, self.world_seed));
         }
+        self.ensure_world_audio();
+        self.fx
+            .trigger_audio_cue("sfx", "ow_sculpt_earth", -6.0, 0.0, Some([cx, new_h, cz]));
+        self.spawn_world_vfx_burst("ow_sculpt_sparks", [cx, new_h + 0.15, cz], 1.0);
         Ok(new_h)
     }
 
@@ -737,6 +789,19 @@ impl StageRuntime {
         let physics_hash = self.physics.as_ref().map(|p| p.world.state_hash());
         let state_hash = self.compute_state_hash(&anchors, physics_hash);
 
+        let landmarks = if self.triggers.is_empty() {
+            None
+        } else {
+            let active = self.triggers.iter().find(|t| t.inside);
+            Some(LandmarkStatus {
+                active_id: active.map(|t| t.id.clone()),
+                active_label: active.map(|t| t.label.clone()),
+                discovered: self.discovered_landmarks.iter().cloned().collect(),
+                total: self.triggers.len(),
+                recent_events: self.last_trigger_events.clone(),
+            })
+        };
+
         StageTickReport {
             steps_run: clamped,
             total_steps: self.total_steps,
@@ -754,6 +819,8 @@ impl StageRuntime {
             character: self.last_character,
             anim_graph: self.last_anim_output.clone(),
             streaming: self.last_stream,
+            landmarks,
+            physics_impacts: self.physics_impacts,
         }
     }
 
@@ -819,10 +886,46 @@ impl StageRuntime {
                     self.stage.set_world_matrix_override(ent_id, Some(mat));
                 }
             }
+            let mut pending_impacts: Vec<(Vec3, f32, bool)> = Vec::new();
             for (ent_id, &(body_id, visual_scale)) in &self.dynamic_entities {
                 if let Some(iso) = phys.world.body_pose(body_id) {
                     let mat = scale_matrix_columns(iso.to_matrix(), visual_scale);
                     self.stage.set_world_matrix_override(ent_id, Some(mat));
+                    let cur_y = iso.position.y;
+                    if let Some((prev_y, prev_vy, mat_tag)) =
+                        self.dynamic_kinematics.get_mut(ent_id)
+                    {
+                        let cur_vy = (cur_y - *prev_y) / dt;
+                        let delta_vy = cur_vy - *prev_vy;
+                        if *prev_vy < -1.8 && delta_vy > 1.4 {
+                            let is_wood = mat_tag == "wood";
+                            let pos = [
+                                iso.position.x,
+                                cur_y - visual_scale[1] * 0.4,
+                                iso.position.z,
+                            ];
+                            pending_impacts.push((pos, (-*prev_vy).min(14.0), is_wood));
+                        }
+                        *prev_y = cur_y;
+                        *prev_vy = cur_vy;
+                    }
+                }
+            }
+            for (pos, speed, is_wood) in pending_impacts {
+                self.physics_impacts += 1;
+                if self.world_audio_ready {
+                    let cue_id = if is_wood {
+                        "ow_prop_impact_wood"
+                    } else {
+                        "ow_prop_impact_stone"
+                    };
+                    let gain_db = (-14.0 + (speed / 12.0) * 10.0).clamp(-14.0, -2.0);
+                    let pitch = ((self.physics_impacts % 5) as f32 - 2.0) * 0.6;
+                    let cue = self
+                        .fx
+                        .trigger_audio_cue("sfx", cue_id, gain_db, pitch, Some(pos));
+                    fired_audio.push(cue);
+                    self.spawn_world_vfx_burst("ow_dust_puff", pos, (0.65 + speed * 0.08).min(1.6));
                 }
             }
         }
@@ -852,8 +955,61 @@ impl StageRuntime {
             self.last_character = Some(snap);
             self.last_anim_output = Some(anim_out);
 
+            // Stride-synced open-world footsteps, jump whoosh, and landing impact dust/audio.
+            if self.world_audio_ready {
+                if self.was_grounded && !snap.grounded && snap.velocity[1] > 1.5 {
+                    let cue = self.fx.trigger_audio_cue(
+                        "foley",
+                        "ow_jump_whoosh",
+                        -7.0,
+                        0.0,
+                        Some(snap.feet_position),
+                    );
+                    fired_audio.push(cue);
+                    self.footstep_stride_m = 0.0;
+                } else if !self.was_grounded && snap.grounded {
+                    let cue = self.fx.trigger_audio_cue(
+                        "foley",
+                        "ow_land_thud",
+                        -5.0,
+                        0.0,
+                        Some(snap.feet_position),
+                    );
+                    fired_audio.push(cue);
+                    self.spawn_world_vfx_burst("ow_dust_puff", snap.feet_position, 0.9);
+                    self.footstep_stride_m = 0.0;
+                } else if snap.grounded && snap.horizontal_speed > 0.45 {
+                    self.footstep_stride_m += snap.horizontal_speed * dt;
+                    let stride_len = if snap.sprinting { 1.45 } else { 1.75 };
+                    if self.footstep_stride_m >= stride_len {
+                        self.footstep_stride_m -= stride_len;
+                        let splat = self
+                            .terrain
+                            .as_ref()
+                            .map(|t| t.splat_at(snap.feet_position[0], snap.feet_position[2]))
+                            .unwrap_or([0.0, 1.0, 0.0, 0.0]);
+                        let step_cue = world_audio::surface_footstep_cue(splat);
+                        let pitch = if (self.total_steps & 1) == 0 {
+                            -0.5
+                        } else {
+                            0.5
+                        };
+                        let cue = self.fx.trigger_audio_cue(
+                            "foley",
+                            step_cue,
+                            if snap.sprinting { -7.0 } else { -10.5 },
+                            pitch,
+                            Some(snap.feet_position),
+                        );
+                        fired_audio.push(cue);
+                    }
+                }
+            }
+            self.was_grounded = snap.grounded;
+
             // Evaluate open-world trigger volumes around player feet.
             self.last_trigger_events.clear();
+            let mut landmark_bursts: Vec<Vec3> = Vec::new();
             for trig in &mut self.triggers {
                 let dx = snap.feet_position[0] - trig.center[0];
                 let dy = snap.feet_position[1] - trig.center[1];
@@ -872,15 +1028,22 @@ impl StageRuntime {
                         kind,
                     });
                     if now_inside {
+                        self.discovered_landmarks.insert(trig.id.clone());
                         let cue = self.fx.trigger_audio_cue(
                             "sfx",
                             "landmark_chime",
-                            -5.0,
-                            3.0,
+                            -4.0,
+                            0.0,
                             Some(trig.center),
                         );
                         fired_audio.push(cue);
+                        landmark_bursts.push(trig.center);
                     }
+                }
+            }
+            for center in landmark_bursts {
+                if self.world_audio_ready {
+                    self.spawn_world_vfx_burst("ow_landmark_sparkle", center, 1.0);
                 }
             }
         }
@@ -1622,5 +1785,76 @@ mod tests {
             Some("ping")
         );
         assert!(out.a11y.iter().any(|n| n.id == "pin"));
+    }
+
+    #[test]
+    fn open_world_soundscape_footsteps_prop_impacts_and_landmark_discovery() {
+        use crate::foliage::FoliageRule;
+        use crate::terrain::{SculptBrush, TerrainField};
+        use crate::world_props::DynamicPropShape;
+
+        let terrain =
+            TerrainField::generate_coastal_island(65, 65, 4.0, 2026).expect("coastal island");
+        let mut rt = StageRuntime::new(DEFAULT_FIXED_DT);
+        rt.attach_open_world_terrain(
+            terrain,
+            vec![FoliageRule::meadow_grass_tuft()],
+            StreamingConfig::default(),
+            2026,
+        )
+        .expect("attach terrain");
+        let landmarks = rt.populate_island_landmarks().expect("populate landmarks");
+        assert!(landmarks >= 18);
+
+        // Spawn player on central courtyard, walk toward the northern Shrine Gate (z = -12).
+        rt.spawn_player(
+            "player",
+            [0.0, 2.35, 0.0],
+            CharacterSettings::default(),
+            LocomotionConfig::default(),
+        );
+        let _ = rt.step_fixed(48);
+
+        // Sculpt earth nearby -> fires sculpt audio + sculpt VFX particles.
+        let _ = rt
+            .sculpt_terrain(SculptBrush::Raise, 4.0, 4.0, 6.0, 1.5)
+            .expect("sculpt");
+        assert!(rt.fx().active_voice_count() > 0);
+
+        // Drop a heavy dynamic boulder from height -> impacts terrain and triggers impact audio+VFX.
+        rt.spawn_dynamic_prop(
+            "boulder_test",
+            DynamicPropShape::Sphere { radius: 0.6 },
+            [2.0, 8.5, 2.0],
+            [0.6, 0.58, 0.54, 1.0],
+            "matte",
+        )
+        .expect("spawn boulder");
+
+        // Sprint north toward shrine_gate while boulder falls & lands.
+        rt.set_action(Action::MoveForward, true);
+        rt.set_action(Action::Sprint, true);
+        let mut saw_footstep = false;
+        let mut saw_prop_impact = false;
+        let mut saw_shrine = false;
+        for _ in 0..8 {
+            let rep = rt.step_fixed(40);
+            for cue in &rep.fired_audio {
+                if cue.cue.starts_with("ow_footstep_") {
+                    saw_footstep = true;
+                }
+                if cue.cue == "ow_prop_impact_stone" {
+                    saw_prop_impact = true;
+                }
+            }
+            if let Some(lm) = &rep.landmarks
+                && lm.discovered.iter().any(|id| id == "shrine_gate")
+            {
+                saw_shrine = true;
+            }
+        }
+        assert!(saw_footstep, "expected stride-synced terrain footsteps");
+        assert!(saw_prop_impact, "expected boulder terrain impact audio");
+        assert!(saw_shrine, "expected shrine_gate landmark discovery");
     }
 }

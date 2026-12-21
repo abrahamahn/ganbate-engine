@@ -786,3 +786,88 @@ pub unsafe extern "C" fn ganbate_stage_pcm_copy(out_ptr: *mut u8, max_floats: u3
         n as u32
     })
 }
+
+/// Evaluates a packed ballistic particle batch (`20 f32` stride input -> `12 f32` stride output)
+/// in pure Rust without JSON serialization. Returns the number of alive particles.
+///
+/// # Safety
+/// `in_ptr` must address `in_floats * 4` readable bytes; `out_ptr` must address `out_cap * 4` writable bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ganbate_stage_eval_ballistic_burst(
+    in_ptr: *const u8,
+    in_floats: u32,
+    age_s: f32,
+    qx: f32,
+    qy: f32,
+    qz: f32,
+    qw: f32,
+    out_ptr: *mut u8,
+    out_cap: u32,
+) -> u32 {
+    if in_ptr.is_null() || out_ptr.is_null() || in_floats == 0 || out_cap == 0 {
+        return 0;
+    }
+    let raw = unsafe { bytes(in_ptr, in_floats as usize * 4) };
+    let inputs: Vec<f32> = raw
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    let mut out = Vec::new();
+    let alive = ganbate_runtime::choreography::eval_ballistic_burst_packed(
+        &inputs,
+        age_s,
+        [qx, qy, qz, qw],
+        &mut out,
+    );
+    let n = out.len().min(out_cap as usize);
+    let out_bytes = unsafe { std::slice::from_raw_parts_mut(out_ptr, n * 4) };
+    for (dst, val) in out_bytes.chunks_exact_mut(4).zip(out.iter().take(n)) {
+        dst.copy_from_slice(&val.to_le_bytes());
+    }
+    alive
+}
+
+/// Evaluates a packed exponential-drag flutter/drift particle batch (`13 f32` stride input ->
+/// `11 f32` stride output) in pure Rust. Returns the number of enabled particles.
+///
+/// # Safety
+/// `in_ptr` must address `in_floats * 4` readable bytes; `out_ptr` must address `out_cap * 4` writable bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ganbate_stage_eval_flutter_drift(
+    in_ptr: *const u8,
+    in_floats: u32,
+    time_s: f32,
+    total_duration_s: f32,
+    fade_duration_s: f32,
+    ground_y: f32,
+    drag: f32,
+    out_ptr: *mut u8,
+    out_cap: u32,
+) -> u32 {
+    if in_ptr.is_null() || out_ptr.is_null() || in_floats == 0 || out_cap == 0 {
+        return 0;
+    }
+    let raw = unsafe { bytes(in_ptr, in_floats as usize * 4) };
+    let inputs: Vec<f32> = raw
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    let mut out = Vec::new();
+    let enabled = ganbate_runtime::choreography::eval_flutter_drift_packed(
+        &inputs,
+        time_s,
+        total_duration_s,
+        fade_duration_s,
+        ground_y,
+        drag,
+        &mut out,
+    );
+    let n = out.len().min(out_cap as usize);
+    let out_bytes = unsafe { std::slice::from_raw_parts_mut(out_ptr, n * 4) };
+    for (dst, val) in out_bytes.chunks_exact_mut(4).zip(out.iter().take(n)) {
+        dst.copy_from_slice(&val.to_le_bytes());
+    }
+    enabled
+}

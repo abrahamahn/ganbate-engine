@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use ganbate_core::json::{self, Value};
 
+use crate::LandmarkStatus;
 use crate::StageTickReport;
 use crate::anchor::ProjectedAnchor;
 use crate::animgraph::AnimGraphOutput;
@@ -13,6 +14,7 @@ use crate::fx::{DispatchedAudioCue, DispatchedVfxBurst};
 use crate::math::{CameraFrame, Mat4, Vec3};
 use crate::stage::StageEntity;
 use crate::streaming::StreamTelemetry;
+use crate::world_props::TriggerEventKind;
 
 fn num(v: f32) -> Value {
     let n = if v.is_finite() { f64::from(v) } else { 0.0 };
@@ -176,6 +178,51 @@ fn stream_val(st: &StreamTelemetry) -> Value {
     ])
 }
 
+fn landmarks_val(lm: &LandmarkStatus) -> Value {
+    obj([
+        (
+            "active_id",
+            lm.active_id
+                .as_ref()
+                .map(|s| Value::String(s.clone()))
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "active_label",
+            lm.active_label
+                .as_ref()
+                .map(|s| Value::String(s.clone()))
+                .unwrap_or(Value::Null),
+        ),
+        (
+            "discovered",
+            Value::Array(lm.discovered.iter().cloned().map(Value::String).collect()),
+        ),
+        ("total", Value::Number(lm.total as f64)),
+        (
+            "recent_events",
+            Value::Array(
+                lm.recent_events
+                    .iter()
+                    .map(|e| {
+                        obj([
+                            ("id", Value::String(e.id.clone())),
+                            ("label", Value::String(e.label.clone())),
+                            (
+                                "kind",
+                                Value::String(match e.kind {
+                                    TriggerEventKind::Entered => "entered".into(),
+                                    TriggerEventKind::Exited => "exited".into(),
+                                }),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
 /// Encodes a [`StageTickReport`] (plus optional entity list) into a canonical `ganbate-core` JSON
 /// value.
 pub fn report_to_json(report: &StageTickReport, entities: Option<&[&StageEntity]>) -> Value {
@@ -263,6 +310,15 @@ pub fn report_to_json(report: &StageTickReport, entities: Option<&[&StageEntity]
     }
     if let Some(st) = &report.streaming {
         map.insert("streaming".into(), stream_val(st));
+    }
+    if let Some(lm) = &report.landmarks {
+        map.insert("landmarks".into(), landmarks_val(lm));
+    }
+    if report.physics_impacts > 0 {
+        map.insert(
+            "physics_impacts".into(),
+            Value::Number(report.physics_impacts as f64),
+        );
     }
     if let Some(list) = entities {
         map.insert(

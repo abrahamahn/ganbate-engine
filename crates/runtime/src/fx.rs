@@ -258,7 +258,7 @@ impl FxRuntime {
             let meter = ganbate_audio::analyze_stereo_frames(&mixed.frames, 0.0);
             self.last_audio_peak_db = meter.peak_l_db.max(meter.peak_r_db);
             self.last_audio_frames_mixed += mixed.frames.len();
-            let max_ring = self.sample_rate as usize;
+            let max_ring = (self.sample_rate as usize / 12).clamp(1024, 4096);
             self.pending_pcm.extend(mixed.frames.iter().copied());
             while self.pending_pcm.len() > max_ring {
                 self.pending_pcm.pop_front();

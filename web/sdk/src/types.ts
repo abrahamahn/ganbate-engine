@@ -835,6 +835,18 @@ export interface GanbateStageTickReport {
   };
   readonly character?: GanbateCharacterSnapshot;
   readonly streaming?: GanbateStreamTelemetry;
+  readonly landmarks?: {
+    readonly active_id: string | null;
+    readonly active_label: string | null;
+    readonly discovered: readonly string[];
+    readonly total: number;
+    readonly recent_events: readonly {
+      readonly id: string;
+      readonly label: string;
+      readonly kind: 'entered' | 'exited';
+    }[];
+  };
+  readonly physics_impacts?: number;
   readonly entities?: readonly GanbateStageEntitySnapshot[];
 }
 
@@ -965,5 +977,20 @@ export interface GanbateStageRuntime {
   ): Float32Array;
   /** Synthesizes a deterministic stereo room reverb impulse response (`Float32Array` interleaved stereo) in pure Rust. */
   synthesizeReverbImpulse(sampleRate?: number, seconds?: number, seed?: number): Float32Array;
+  /** Evaluates packed ballistic billboard particles (`20 f32`/particle -> `12 f32`/particle) in pure Rust. */
+  evalBallisticBurst(
+    packedInputs: Float32Array,
+    ageS: number,
+    camFacing: readonly [number, number, number, number],
+  ): { readonly alive: number; readonly out: Float32Array };
+  /** Evaluates packed exponential-drag flutter/drift particles (`13 f32`/particle -> `11 f32`/particle) in pure Rust. */
+  evalFlutterDrift(
+    packedInputs: Float32Array,
+    timeS: number,
+    totalDurationS: number,
+    fadeDurationS: number,
+    groundY: number,
+    drag?: number,
+  ): { readonly enabled: number; readonly out: Float32Array };
   dispose(): void;
 }

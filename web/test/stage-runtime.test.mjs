@@ -284,6 +284,8 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     // Trigger a live spatial audio cue & pull real stereo f32 PCM mixed by ganbate-audio in WASM.
     const sr = stage.audioSampleRate();
     assert.ok(sr >= 22050 && sr <= 96000, `expected valid audio sample rate, got ${sr}`);
+    // Drain any buffered locomotion footsteps/whooshes, then verify fresh triggered stereo PCM.
+    stage.pullAudioPcm(4096);
     const trig = stage.triggerAudio('sfx', 'footstep_stone', -2.0, 0.0);
     assert.equal(trig.active, true);
     const pcm = stage.pullAudioPcm(512);
@@ -341,6 +343,38 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     assert.ok(synthPeak > 0.15 && synthPeak <= 1.0, `expected audible synth peak, got ${synthPeak}`);
     const irPcm = stage.synthesizeReverbImpulse(24_000, 0.5, 42);
     assert.equal(irPcm.length, 24_000);
+    assert.ok((fell.physics_impacts ?? 0) >= 1, 'expected boulder impact counter >= 1');
+    assert.ok(fell.landmarks && fell.landmarks.total >= 3, 'expected landmark status in tick report');
+
+    // Pure-Rust packed ballistic & flutter particle batch evaluation via WASM.
+    const burst = stage.evalBallisticBurst(
+      new Float32Array([
+        0, 0.5, 0, // from
+        1, 2, -0.5, // vel
+        0, -1, 0, // gravity
+        1.2, // life
+        1, 0.9, 0.5, 1, // start rgba
+        0.8, 0.3, 0.1, 0, // dead rgba
+        0.2, 2.0, // angle, spin
+      ]),
+      0.5,
+      [0, 0, 0, 1],
+    );
+    assert.equal(burst.alive, 1);
+    assert.equal(burst.out.length, 12);
+    assert.ok(Math.abs(burst.out[0] - 0.5) < 1e-4 && Math.abs(burst.out[1] - 1.375) < 1e-4);
+
+    const flutter = stage.evalFlutterDrift(
+      new Float32Array([0, 2, 0, 1.5, 4, -1, 0.2, -1, -0.2, 0.05, 0.4, 0.25, 0.6]),
+      0.4,
+      2.8,
+      0.7,
+      0.02,
+      2.2,
+    );
+    assert.equal(flutter.enabled, 1);
+    assert.equal(flutter.out.length, 11);
+    assert.ok(flutter.out[1] >= 0.02);
   } finally {
     stage.dispose();
   }
