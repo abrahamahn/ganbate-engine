@@ -24,6 +24,7 @@ thread_local! {
     static LAST_REPORT: RefCell<Option<StageTickReport>> = const { RefCell::new(None) };
     static OUTCOME: RefCell<String> = const { RefCell::new(String::new()) };
     static PCM_OUT: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static U32_OUT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
 
 /// # Safety
@@ -870,4 +871,140 @@ pub unsafe extern "C" fn ganbate_stage_eval_flutter_drift(
         dst.copy_from_slice(&val.to_le_bytes());
     }
     enabled
+}
+
+/// Copies up to `max_u32s` `u32` elements from `U32_OUT` into `out_ptr`, returning elements written.
+///
+/// # Safety
+/// `out_ptr` must address `max_u32s * 4` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_u32_copy(out_ptr: *mut u8, max_u32s: u32) -> u32 {
+    if out_ptr.is_null() || max_u32s == 0 {
+        return 0;
+    }
+    U32_OUT.with(|cell| {
+        let buf = cell.borrow();
+        let n = buf.len().min(max_u32s as usize);
+        let out_bytes = unsafe { std::slice::from_raw_parts_mut(out_ptr, n * 4) };
+        for (dst, val) in out_bytes.chunks_exact_mut(4).zip(buf.iter().take(n)) {
+            dst.copy_from_slice(&val.to_le_bytes());
+        }
+        n as u32
+    })
+}
+
+/// Decodes a GLB asset in pure Rust (`ganbate_engine::assets::model::load_glb`), extracts the first
+/// node's first mesh primitive transformed into that node's frame (translation, rotation, scale),
+/// writes packed `[positions, normals, uvs]` floats into `PCM_OUT` and triangle indices into
+/// `U32_OUT`, and returns compact JSON metadata `{ vertex_count, has_normals, has_uvs, index_count }`.
+///
+/// # Safety
+/// `ptr` must address `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_extract_glb_mesh(ptr: *const u8, len: usize) -> u32 {
+    let raw = unsafe { bytes(ptr, len) };
+    keep_json((|| {
+        let model = ganbate_engine::assets::model::load_glb(raw)?;
+        let node = model.nodes.iter().find(|n| n.mesh.is_some());
+        let mesh_idx = node.and_then(|n| n.mesh).unwrap_or(0);
+        let prim = model
+            .meshes
+            .get(mesh_idx)
+            .and_then(|m| m.primitives.first())
+            .ok_or_else(|| "glb: no mesh".to_string())?;
+        let (t, r, s) = node.map_or(([0.0f32; 3], [0.0f32, 0.0, 0.0, 1.0], [1.0f32; 3]), |n| {
+            (n.translation, n.rotation, n.scale)
+        });
+        let vertex_count = prim.positions.len();
+        let has_normals = !prim.normals.is_empty();
+        let has_uvs = !prim.uvs.is_empty();
+        let mut floats = Vec::with_capacity(
+            vertex_count * (3 + usize::from(has_normals) * 3 + usize::from(has_uvs) * 2),
+        );
+        for p in &prim.positions {
+            let rot = ganbate_runtime::choreography::quat_rotate_vec(
+                r,
+                [p[0] * s[0], p[1] * s[1], p[2] * s[2]],
+            );
+            floats.extend_from_slice(&[rot[0] + t[0], rot[1] + t[1], rot[2] + t[2]]);
+        }
+        if has_normals {
+            let inv = |v: f32| if v.abs() > 1e-6 { 1.0 / v } else { 1.0 };
+            let is = [inv(s[0]), inv(s[1]), inv(s[2])];
+            for n in &prim.normals {
+                let rot = ganbate_runtime::choreography::quat_rotate_vec(
+                    r,
+                    [n[0] * is[0], n[1] * is[1], n[2] * is[2]],
+                );
+                let l = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2]).sqrt();
+                let k = if l > 1e-6 { 1.0 / l } else { 1.0 };
+                floats.extend_from_slice(&[rot[0] * k, rot[1] * k, rot[2] * k]);
+            }
+        }
+        if has_uvs {
+            for uv in &prim.uvs {
+                floats.extend_from_slice(uv);
+            }
+        }
+        let index_count = prim.indices.len();
+        PCM_OUT.with(|cell| *cell.borrow_mut() = floats);
+        U32_OUT.with(|cell| *cell.borrow_mut() = prim.indices.clone());
+        json::to_compact(&Value::Object(BTreeMap::from([
+            ("vertex_count".into(), Value::Number(vertex_count as f64)),
+            ("has_normals".into(), Value::Bool(has_normals)),
+            ("has_uvs".into(), Value::Bool(has_uvs)),
+            ("index_count".into(), Value::Number(index_count as f64)),
+        ])))
+    })())
+}
+
+/// Configures time-of-day (hours), solar cycle speed (hours/sec), weather preset, and petals density.
+///
+/// # Safety
+/// `weather_ptr` must address `weather_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_set_environment(
+    hours: f32,
+    cycle_speed: f32,
+    weather_ptr: *const u8,
+    weather_len: usize,
+    petals: f32,
+) -> u32 {
+    let raw = unsafe { bytes(weather_ptr, weather_len) };
+    keep_json((|| {
+        let weather = utf8_str(raw, "weather")?;
+        STAGE.with(|cell| {
+            cell.borrow_mut()
+                .set_environment(hours, cycle_speed, weather, petals)
+        })?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "ok".into(),
+            Value::Bool(true),
+        )])))
+    })())
+}
+
+/// Exports sculpted terrain deltas, player pose, discovered landmarks, and atmosphere as compact JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_export_world_state() -> u32 {
+    keep_json(STAGE.with(|cell| cell.borrow().export_world_state_json()))
+}
+
+/// Restores sculpted terrain deltas, player pose, discovered landmarks, and atmosphere from JSON.
+///
+/// # Safety
+/// `doc_ptr` must address `doc_len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_import_world_state(
+    doc_ptr: *const u8,
+    doc_len: usize,
+) -> u32 {
+    let raw = unsafe { bytes(doc_ptr, doc_len) };
+    keep_json((|| {
+        let deltas = STAGE.with(|cell| cell.borrow_mut().import_world_state_json(raw))?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "applied_deltas".into(),
+            Value::Number(deltas as f64),
+        )])))
+    })())
 }

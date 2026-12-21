@@ -375,6 +375,68 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     assert.equal(flutter.enabled, 1);
     assert.equal(flutter.out.length, 11);
     assert.ok(flutter.out[1] >= 0.02);
+
+    // Atmosphere time-of-day cycle + deterministic open-world save/load snapshot in WASM.
+    stage.setEnvironment(17.5, 0.5, 'mist', 0.2);
+    const envStep = stage.stepFixed(64, false);
+    assert.ok(envStep.env && Math.abs(envStep.env.time_of_day_hours - 17.7) < 0.02);
+    assert.equal(envStep.env.weather, 'mist');
+    const savedJson = stage.exportWorldState();
+    assert.ok(savedJson.includes('"mist"'));
+    stage.sculptTerrain('lower', 32, -24, 12, 8.0);
+    const restoredDeltas = stage.importWorldState(savedJson);
+    assert.ok(restoredDeltas > 0);
+    assert.ok(Math.abs(stage.terrainHeight(32, -24) - afterH) < 0.05);
+
+    // Pure-Rust GLB first-node TRS mesh extraction via WASM.
+    const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const nrm = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    const uv = new Float32Array([0, 0, 1, 0, 0, 1]);
+    const idx = new Uint16Array([0, 1, 2, 0]);
+    const bin = new Uint8Array(pos.byteLength + nrm.byteLength + uv.byteLength + idx.byteLength);
+    bin.set(new Uint8Array(pos.buffer), 0);
+    bin.set(new Uint8Array(nrm.buffer), 36);
+    bin.set(new Uint8Array(uv.buffer), 72);
+    bin.set(new Uint8Array(idx.buffer), 96);
+    const s = Math.SQRT1_2;
+    const gltf = JSON.stringify({
+      asset: { version: '2.0' },
+      buffers: [{ byteLength: bin.byteLength }],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: 36 },
+        { buffer: 0, byteOffset: 36, byteLength: 36 },
+        { buffer: 0, byteOffset: 72, byteLength: 24 },
+        { buffer: 0, byteOffset: 96, byteLength: 8 },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+        { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+        { bufferView: 2, componentType: 5126, count: 3, type: 'VEC2' },
+        { bufferView: 3, componentType: 5123, count: 3, type: 'SCALAR' },
+      ],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3 }] }],
+      nodes: [{ name: 'root' }, { name: 'prop', mesh: 0, translation: [0, 1, 0], rotation: [0, s, 0, s], scale: [2, 1, 1] }],
+    });
+    const jRaw = new TextEncoder().encode(gltf);
+    const jPad = (jRaw.byteLength + 3) & ~3;
+    const glb = new Uint8Array(12 + 8 + jPad + 8 + bin.byteLength);
+    const dv = new DataView(glb.buffer);
+    dv.setUint32(0, 0x46546c67, true);
+    dv.setUint32(4, 2, true);
+    dv.setUint32(8, glb.byteLength, true);
+    dv.setUint32(12, jPad, true);
+    dv.setUint32(16, 0x4e4f534a, true);
+    glb.set(jRaw, 20);
+    for (let k = jRaw.byteLength; k < jPad; k++) glb[20 + k] = 0x20;
+    const bOff = 20 + jPad;
+    dv.setUint32(bOff, bin.byteLength, true);
+    dv.setUint32(bOff + 4, 0x004e4942, true);
+    glb.set(bin, bOff + 8);
+    const extracted = stage.extractGlbMesh(glb);
+    assert.ok(Math.abs(extracted.positions[3] - 0) < 1e-4 && Math.abs(extracted.positions[4] - 1) < 1e-4 && Math.abs(extracted.positions[5] + 2) < 1e-4);
+    assert.ok(extracted.normals && Math.abs(extracted.normals[0] - 1) < 1e-4);
+    assert.deepEqual([...(extracted.uvs ?? [])], [0, 0, 1, 0, 0, 1]);
+    assert.deepEqual([...extracted.indices], [0, 1, 2]);
   } finally {
     stage.dispose();
   }

@@ -320,6 +320,9 @@ pub fn report_to_json(report: &StageTickReport, entities: Option<&[&StageEntity]
             Value::Number(report.physics_impacts as f64),
         );
     }
+    if let Some(env) = &report.env {
+        map.insert("env".into(), env.to_json_value());
+    }
     if let Some(list) = entities {
         map.insert(
             "entities".into(),

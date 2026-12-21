@@ -55,6 +55,11 @@ export function stageCalls(
     | 'ganbate_stage_pcm_copy'
     | 'ganbate_stage_eval_ballistic_burst'
     | 'ganbate_stage_eval_flutter_drift'
+    | 'ganbate_stage_u32_copy'
+    | 'ganbate_stage_extract_glb_mesh'
+    | 'ganbate_stage_set_environment'
+    | 'ganbate_stage_export_world_state'
+    | 'ganbate_stage_import_world_state'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -439,6 +444,64 @@ export function stageCalls(
       const view = new DataView(x.memory.buffer, outPtr, outFloats * 4);
       for (let i = 0; i < outFloats; i++) out[i] = view.getFloat32(i * 4, true);
       return { enabled, out };
+    },
+    extractGlbMesh(bytes) {
+      const fn = reqExport(x.ganbate_stage_extract_glb_mesh, 'ganbate_stage_extract_glb_mesh');
+      const copyF32 = reqExport(x.ganbate_stage_pcm_copy, 'ganbate_stage_pcm_copy');
+      const copyU32 = reqExport(x.ganbate_stage_u32_copy, 'ganbate_stage_u32_copy');
+      const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const [inPtr] = scratch.place(raw);
+      const meta = readJson<{
+        readonly vertex_count: number;
+        readonly has_normals: boolean;
+        readonly has_uvs: boolean;
+        readonly index_count: number;
+      }>(fn(inPtr, raw.byteLength), 'stage.extractGlbMesh');
+      const posFloats = meta.vertex_count * 3;
+      const normFloats = meta.has_normals ? meta.vertex_count * 3 : 0;
+      const uvFloats = meta.has_uvs ? meta.vertex_count * 2 : 0;
+      const totalFloats = posFloats + normFloats + uvFloats;
+      const f32Ptr = scratch.reserve(Math.max(4, totalFloats * 4));
+      const writtenF32 = copyF32(f32Ptr, totalFloats);
+      const floats = new Float32Array(writtenF32);
+      const fView = new DataView(x.memory.buffer, f32Ptr, writtenF32 * 4);
+      for (let i = 0; i < writtenF32; i++) floats[i] = fView.getFloat32(i * 4, true);
+      const positions = floats.slice(0, posFloats);
+      const normals = meta.has_normals ? floats.slice(posFloats, posFloats + normFloats) : null;
+      const uvs = meta.has_uvs ? floats.slice(posFloats + normFloats, totalFloats) : null;
+      const u32Ptr = scratch.reserve(Math.max(4, meta.index_count * 4));
+      const writtenU32 = copyU32(u32Ptr, meta.index_count);
+      const indices = new Uint32Array(writtenU32);
+      const uView = new DataView(x.memory.buffer, u32Ptr, writtenU32 * 4);
+      for (let i = 0; i < writtenU32; i++) indices[i] = uView.getUint32(i * 4, true);
+      return { positions, normals, uvs, indices };
+    },
+    setEnvironment(hours, dayCycleSpeed, weather, petals) {
+      const fn = reqExport(x.ganbate_stage_set_environment, 'ganbate_stage_set_environment');
+      const wB = encoder.encode(weather);
+      const [wP] = scratch.place(wB);
+      readJson(fn(hours, dayCycleSpeed, wP, wB.byteLength, petals), 'stage.setEnvironment');
+    },
+    exportWorldState() {
+      const fn = reqExport(x.ganbate_stage_export_world_state, 'ganbate_stage_export_world_state');
+      const resultFn = reqExport(x.ganbate_stage_result, 'ganbate_stage_result');
+      const len = fn();
+      const out = scratch.reserve(Math.max(len, 4));
+      resultFn(out, len);
+      const text = decoder.decode(new Uint8Array(x.memory.buffer, out, len));
+      const parsed = JSON.parse(text) as { readonly error?: string };
+      if (parsed.error) throw new Error(`stage.exportWorldState: ${parsed.error}`);
+      return text;
+    },
+    importWorldState(doc) {
+      const fn = reqExport(x.ganbate_stage_import_world_state, 'ganbate_stage_import_world_state');
+      const docB = toBytes(doc);
+      const [docP] = scratch.place(docB);
+      const res = readJson<{ readonly applied_deltas: number }>(
+        fn(docP, docB.byteLength),
+        'stage.importWorldState',
+      );
+      return res.applied_deltas;
     },
     dispose() {
       scratch.free();

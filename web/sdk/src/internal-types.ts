@@ -373,4 +373,15 @@ export interface GanbateWasmExports {
     outPtr: number,
     outCap: number,
   ): number;
+  ganbate_stage_u32_copy?(outPtr: number, maxU32s: number): number;
+  ganbate_stage_extract_glb_mesh?(ptr: number, len: number): number;
+  ganbate_stage_set_environment?(
+    hours: number,
+    cycleSpeed: number,
+    weatherPtr: number,
+    weatherLen: number,
+    petals: number,
+  ): number;
+  ganbate_stage_export_world_state?(): number;
+  ganbate_stage_import_world_state?(docPtr: number, docLen: number): number;
 }

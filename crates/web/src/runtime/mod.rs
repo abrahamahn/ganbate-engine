@@ -298,6 +298,14 @@ pub(crate) fn sync_stage_to_renderer(
                 rt.view.fov = report.camera.fov_y_deg.clamp(10.0, 140.0);
                 rt.view.near = report.camera.near.max(0.05);
             }
+            if let Some(env) = &report.env {
+                rt.time.hours = env.time_of_day_hours;
+                rt.seconds = report.sim_time_s;
+                if let Some(mut w) = Weather::preset(&env.weather) {
+                    w.petals = env.petals;
+                    rt.weather = w;
+                }
+            }
             Ok(stats)
         }
     })

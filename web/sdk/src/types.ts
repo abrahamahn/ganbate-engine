@@ -847,7 +847,22 @@ export interface GanbateStageTickReport {
     }[];
   };
   readonly physics_impacts?: number;
+  readonly env?: GanbateWorldEnvironment;
   readonly entities?: readonly GanbateStageEntitySnapshot[];
+}
+
+export interface GanbateWorldEnvironment {
+  readonly time_of_day_hours: number;
+  readonly day_cycle_speed: number;
+  readonly weather: string;
+  readonly petals: number;
+}
+
+export interface GanbateGlbMesh {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array | null;
+  readonly uvs: Float32Array | null;
+  readonly indices: Uint32Array;
 }
 
 export interface GanbateSpawnPrefabRequest {
@@ -992,5 +1007,13 @@ export interface GanbateStageRuntime {
     groundY: number,
     drag?: number,
   ): { readonly enabled: number; readonly out: Float32Array };
+  /** Decodes a GLB in pure Rust and extracts its first node's first mesh primitive in node space. */
+  extractGlbMesh(bytes: ArrayBuffer | Uint8Array): GanbateGlbMesh;
+  /** Configures deterministic solar time-of-day (hours), day-cycle speed (hours/sec), weather preset, and petals density. */
+  setEnvironment(hours: number, dayCycleSpeed: number, weather: string, petals: number): void;
+  /** Serializes open-world sculpted terrain deltas, player pose, discovered landmarks, and atmosphere to compact JSON. */
+  exportWorldState(): string;
+  /** Restores open-world sculpted terrain deltas, player pose, discovered landmarks, and atmosphere from JSON. */
+  importWorldState(doc: Record<string, unknown> | string): number;
   dispose(): void;
 }
