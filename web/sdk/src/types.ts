@@ -845,6 +845,12 @@ export interface GanbateStageTickReport {
       readonly label: string;
       readonly kind: 'entered' | 'exited';
     }[];
+    readonly nearest_undiscovered?: {
+      readonly id: string;
+      readonly label: string;
+      readonly distance_m: number;
+      readonly bearing_deg: number;
+    } | null;
   };
   readonly physics_impacts?: number;
   readonly env?: GanbateWorldEnvironment;

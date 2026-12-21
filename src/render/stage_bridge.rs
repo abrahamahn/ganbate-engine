@@ -27,7 +27,7 @@ use super::renderer::Renderer;
 use crate::gpu::{Device, Result};
 use crate::world::Shading;
 
-const TERRAIN_TEX_SIZE: u32 = 256;
+const TERRAIN_TEX_SIZE: u32 = 512;
 const MAX_GPU_PARTICLES: usize = 192;
 const MAX_FOLIAGE_PER_CELL: usize = 160;
 const SCARF_SEGMENTS: usize = 3;
@@ -996,8 +996,9 @@ fn create_shared_assets(
     })
 }
 
-/// Bakes the 4-channel biome splatmap (`sand`, `grass`, `stone`, `cliff`) + shoreline wetness and
-/// micro-detail variation into an sRGB RGBA8 terrain albedo texture.
+/// Bakes the 4-channel biome splatmap (`sand`, `grass`, `stone`, `cliff`) + carved courtyard
+/// flagstones, stratified basalt cliffs, shoreline wetness, and slope micro-AO into an sRGB RGBA8
+/// terrain albedo texture (PBR-calibrated so sunlit stone never clips to white).
 pub fn bake_terrain_splat_rgba(terrain: &TerrainField, size: u32) -> Vec<u8> {
     let (span_x, span_z) = terrain.world_span();
     let mut rgba = vec![0u8; (size * size * 4) as usize];
@@ -1009,11 +1010,45 @@ pub fn bake_terrain_splat_rgba(terrain: &TerrainField, size: u32) -> Vec<u8> {
             let wx = terrain.origin_x + u * span_x;
             let sp = terrain.splat_at(wx, wz);
             let h = terrain.height_at(wx, wz);
+            let nrm = terrain.normal_at(wx, wz);
 
-            let sand = [0.88, 0.79, 0.59];
-            let grass = [0.24, 0.50, 0.23];
-            let stone = [0.72, 0.69, 0.62];
-            let cliff = [0.34, 0.36, 0.42];
+            // Multi-frequency deterministic surface grain & highland warmth variation.
+            let macro_var = ((wx * 0.11).sin() * (wz * 0.11).cos()) * 0.5 + 0.5;
+            let micro_grain =
+                ((wx * 1.15 + wz * 0.73).sin() * (wz * 1.27 - wx * 0.61).cos()) * 0.04;
+
+            // Courtyard carved flagstone tiling (`2.0 m` pavers with dark recessed mortar joints).
+            let tx = (wx * 0.5).rem_euclid(1.0);
+            let tz = (wz * 0.5).rem_euclid(1.0);
+            let grout = if !(0.06..=0.94).contains(&tx) || !(0.06..=0.94).contains(&tz) {
+                0.72
+            } else {
+                let tile_id = ((wx * 0.5).floor() as i32 * 31) ^ ((wz * 0.5).floor() as i32 * 17);
+                0.94 + ((tile_id.unsigned_abs() % 7) as f32) * 0.018
+            };
+            // Subtle concentric stone ring framing the central courtyard plaza.
+            let dist = (wx * wx + wz * wz).sqrt();
+            let ring_accent = if (dist - 10.5).abs() < 0.45 {
+                0.84
+            } else {
+                1.0
+            };
+
+            // Horizontal geological basalt strata on steep cliffs.
+            let strata = 0.86 + ((h * 2.4 + macro_var * 1.8).sin() * 0.14);
+
+            let sand = [0.58 + macro_var * 0.05, 0.48 + macro_var * 0.04, 0.33];
+            let grass = [
+                0.15 + macro_var * 0.06,
+                0.33 + macro_var * 0.07,
+                0.13 + macro_var * 0.03,
+            ];
+            let stone = [
+                0.35 * grout * ring_accent,
+                0.34 * grout * ring_accent,
+                0.32 * grout * ring_accent,
+            ];
+            let cliff = [0.20 * strata, 0.21 * strata, 0.24 * strata];
 
             let mut r = sand[0] * sp[SPLAT_SAND]
                 + grass[0] * sp[SPLAT_GRASS]
@@ -1028,16 +1063,21 @@ pub fn bake_terrain_splat_rgba(terrain: &TerrainField, size: u32) -> Vec<u8> {
                 + stone[2] * sp[SPLAT_STONE]
                 + cliff[2] * sp[SPLAT_CLIFF];
 
-            // Subtle shoreline dampness & checkerboard courtyard stone grain.
-            let grain = ((wx * 0.65).sin() * (wz * 0.65).cos()) * 0.035;
-            let wet = if h < terrain.sea_level_y + 0.55 {
-                0.76
+            // Wet tidal sand darkening & gentle shoreline foam fringe near sea level.
+            let above_sea = h - terrain.sea_level_y;
+            let wet = if above_sea < 0.08 {
+                0.68
+            } else if above_sea < 0.75 {
+                0.68 + ((above_sea - 0.08) / 0.67) * 0.32
             } else {
                 1.0
             };
-            r = ((r + grain) * wet).clamp(0.0, 1.0);
-            g = ((g + grain) * wet).clamp(0.0, 1.0);
-            b = ((b + grain) * wet).clamp(0.0, 1.0);
+            // Slope micro-occlusion darkens crevices slightly to sharpen terrain silhouette.
+            let slope_ao = 0.78 + nrm[1].clamp(0.0, 1.0) * 0.22;
+
+            r = ((r + micro_grain) * wet * slope_ao).clamp(0.0, 1.0);
+            g = ((g + micro_grain) * wet * slope_ao).clamp(0.0, 1.0);
+            b = ((b + micro_grain) * wet * slope_ao).clamp(0.0, 1.0);
 
             let off = ((py * size + px) * 4) as usize;
             rgba[off] = (r * 255.0).round() as u8;

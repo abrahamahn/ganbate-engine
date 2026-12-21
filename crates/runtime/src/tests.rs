@@ -692,6 +692,14 @@ fn open_world_soundscape_footsteps_prop_impacts_and_landmark_discovery() {
     assert!(saw_footstep, "expected stride-synced terrain footsteps");
     assert!(saw_prop_impact, "expected boulder terrain impact audio");
     assert!(saw_shrine, "expected shrine_gate landmark discovery");
+    // Verify autonomous coastal AI agents moved cleanly on the deterministic clock.
+    let bird = rt.stage().entity("ai_bird_0").expect("ai_bird_0 entity");
+    let wisp = rt
+        .stage()
+        .entity("ai_wisp_north")
+        .expect("ai_wisp_north entity");
+    assert!(bird.world_position()[1] > 8.0);
+    assert!(wisp.world_position()[1] > 2.0);
 }
 
 #[test]

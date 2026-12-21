@@ -30,6 +30,7 @@ pub mod stage;
 pub mod streaming;
 pub mod terrain;
 pub mod ui;
+pub mod world_ai;
 pub mod world_audio;
 pub mod world_env;
 pub mod world_props;
@@ -59,6 +60,7 @@ use crate::playback::SequencePlayer;
 use crate::stage::{LocalTransform, PrefabLibrary, StageEntity, StageWorld};
 use crate::streaming::{StreamTelemetry, StreamingConfig, WorldPartitionStreamer};
 use crate::terrain::TerrainField;
+use crate::world_ai::WorldAiSystem;
 use crate::world_env::WorldEnvironment;
 use crate::world_props::{
     DynamicPropShape, TriggerEvent, TriggerEventKind, TriggerVolume, make_primitive_component,
@@ -71,14 +73,24 @@ pub const DEFAULT_FIXED_DT: f32 = 1.0 / 160.0;
 /// Maximum fixed sub-steps executed in a single [`StageRuntime::advance`] call.
 pub const MAX_SUBSTEPS_PER_ADVANCE: u32 = MAX_STEPS_PER_CALL;
 
+/// Compass bearing & distance to the nearest undiscovered landmark.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandmarkCompass {
+    pub id: String,
+    pub label: String,
+    pub distance_m: f32,
+    pub bearing_deg: f32,
+}
+
 /// Open-world landmark discovery state reported per tick when trigger volumes are active.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LandmarkStatus {
     pub active_id: Option<String>,
     pub active_label: Option<String>,
     pub discovered: Vec<String>,
     pub total: usize,
     pub recent_events: Vec<TriggerEvent>,
+    pub nearest_undiscovered: Option<LandmarkCompass>,
 }
 
 /// Deterministic summary emitted after stepping [`StageRuntime`].
@@ -145,6 +157,7 @@ pub struct StageRuntime {
     world_audio_ready: bool,
     world_vfx_seq: u64,
     env: WorldEnvironment,
+    ai: WorldAiSystem,
 }
 
 impl Default for StageRuntime {
@@ -196,6 +209,7 @@ impl StageRuntime {
             world_audio_ready: false,
             world_vfx_seq: 1,
             env: WorldEnvironment::default(),
+            ai: WorldAiSystem::new(),
         }
     }
 
@@ -444,10 +458,11 @@ impl StageRuntime {
             return Err("no open-world terrain attached".into());
         };
         let (count, triggers) = populate_island_landmarks(&mut self.stage, terrain);
+        let ai_count = self.ai.populate_coastal_island(&mut self.stage, terrain);
         self.triggers = triggers;
         self.discovered_landmarks.clear();
         self.ensure_world_audio();
-        Ok(count)
+        Ok(count + ai_count)
     }
 
     /// Spawns a live 160 Hz dynamic rigid-body prop (rolling boulder or physics crate) in
@@ -895,12 +910,38 @@ impl StageRuntime {
             None
         } else {
             let active = self.triggers.iter().find(|t| t.inside);
+            let origin = self
+                .last_character
+                .map(|c| c.feet_position)
+                .unwrap_or(self.camera.eye);
+            let nearest_undiscovered = self
+                .triggers
+                .iter()
+                .filter(|t| !self.discovered_landmarks.contains(&t.id))
+                .map(|t| {
+                    let dx = t.center[0] - origin[0];
+                    let dz = t.center[2] - origin[2];
+                    let dist = (dx * dx + dz * dz).sqrt();
+                    let bearing = dx.atan2(-dz).to_degrees().rem_euclid(360.0);
+                    (
+                        dist,
+                        LandmarkCompass {
+                            id: t.id.clone(),
+                            label: t.label.clone(),
+                            distance_m: dist,
+                            bearing_deg: bearing,
+                        },
+                    )
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, c)| c);
             Some(LandmarkStatus {
                 active_id: active.map(|t| t.id.clone()),
                 active_label: active.map(|t| t.label.clone()),
                 discovered: self.discovered_landmarks.iter().cloned().collect(),
                 total: self.triggers.len(),
                 recent_events: self.last_trigger_events.clone(),
+                nearest_undiscovered,
             })
         };
 
@@ -958,6 +999,8 @@ impl StageRuntime {
         let dt = self.fixed_dt;
         self.total_steps += 1;
         self.env.step(dt);
+        self.ai
+            .step(self.sim_time_s(), &mut self.stage, self.terrain.as_ref());
 
         // 1. Evaluate active sequences (camera, transform curves, skeletal layers, discrete cues).
         let eval = self.sequences.advance(dt);

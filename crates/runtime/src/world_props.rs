@@ -242,9 +242,40 @@ pub fn populate_island_landmarks(
         "emissive",
     );
 
+    // 4b. Courtyard Waystone plinth along the northern promenade (`z = -5.8 m`)
+    let ws_z = -5.8;
+    let ws_y = terrain.height_at(0.0, ws_z);
+    put(
+        "courtyard_waystone_base",
+        "Courtyard Waystone Plinth",
+        [0.0, ws_y + 0.55, ws_z],
+        [0.0; 3],
+        [0.72, 1.1, 0.72],
+        "box",
+        [0.36, 0.37, 0.40, 1.0],
+        "matte",
+    );
+    put(
+        "courtyard_waystone_orb",
+        "Courtyard Waystone Beacon",
+        [0.0, ws_y + 1.38, ws_z],
+        [0.0; 3],
+        [0.32, 0.32, 0.32],
+        "sphere",
+        [0.45, 0.88, 1.0, 1.0],
+        "emissive",
+    );
+
     stage.recompute_world_matrices();
 
     let triggers = vec![
+        TriggerVolume {
+            id: "courtyard_waystone".into(),
+            label: "Courtyard Waystone".into(),
+            center: [0.0, ws_y + 1.0, ws_z],
+            radius: 3.2,
+            inside: false,
+        },
         TriggerVolume {
             id: "shrine_gate".into(),
             label: "Shrine Archway".into(),

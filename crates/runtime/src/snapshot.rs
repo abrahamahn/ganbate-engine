@@ -220,6 +220,20 @@ fn landmarks_val(lm: &LandmarkStatus) -> Value {
                     .collect(),
             ),
         ),
+        (
+            "nearest_undiscovered",
+            lm.nearest_undiscovered
+                .as_ref()
+                .map(|c| {
+                    obj([
+                        ("id", Value::String(c.id.clone())),
+                        ("label", Value::String(c.label.clone())),
+                        ("distance_m", num(c.distance_m)),
+                        ("bearing_deg", num(c.bearing_deg)),
+                    ])
+                })
+                .unwrap_or(Value::Null),
+        ),
     ])
 }
 
