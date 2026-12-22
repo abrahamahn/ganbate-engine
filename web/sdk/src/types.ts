@@ -1071,6 +1071,8 @@ export interface GanbateStageRuntime {
     scale?: number,
     yawOffsetDeg?: number,
   ): { readonly instance: number; readonly attached: boolean };
+  /** Uploads and attaches the engine's built-in 16-joint GPU-skinned explorer avatar with 5 locomotion clips. */
+  attachBuiltinAvatar(): { readonly instance: number; readonly attached: boolean };
   /** Detaches any bound skinned GLB player avatar, reverting to the articulated fallback rig. */
   detachPlayerModel(): void;
   /** Runs the canonical 160 Hz open-world parity scenario matching native `ganbate-player --verify-parity` bit-for-bit. */

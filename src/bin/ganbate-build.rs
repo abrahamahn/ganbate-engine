@@ -287,10 +287,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [cmd, file, steps] if cmd == "simulate" => {
             simulate(Path::new(file), steps.to_str().unwrap_or(""))?;
         }
+        [cmd, out_dir] if cmd == "cook-chunks" => {
+            cook_open_world_chunks(Path::new(out_dir))?;
+        }
         _ => {
             return Err(
                 "usage: ganbate-build cook [--compact] [--keep-images] source.glb output.gbew \
                         | cook-scene [--compact] [--keep-images] [--force] PROJECT SCENE output.gbew \
+                        | cook-chunks OUT_DIR \
                         | import [--force] PROJECT content/model.glb content/new.scene.json \
                         | inspect file.gbew | bake-ao file.gbew output.gbao | model file.glb \
                         | simulate file.gbew STEPS"
@@ -335,5 +339,143 @@ fn simulate(file: &Path, steps: &str) -> Result<(), Box<dyn std::error::Error>> 
             println!("  {name:?}: at {:.4} {:.4} {:.4}", p.x, p.y, p.z);
         }
     }
+    Ok(())
+}
+
+/// Cooks the procedural coastal open-world island into a multi-cell directory of compact `.gbew`
+/// active + HLOD terrain chunks plus a verified `world-manifest.json` (`ganbate.world-manifest/1`).
+fn cook_open_world_chunks(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use ganbate_core::{Vec3 as CoreVec3, digest::fnv1a64, json};
+    use ganbate_engine::world::{Instance, Material, Mesh, Transform};
+    use ganbate_runtime::streaming::{
+        CellCoord, ChunkLodEntry, WORLD_MANIFEST_SCHEMA, WorldChunkEntry, WorldChunkManifest,
+    };
+    use ganbate_runtime::terrain::TerrainField;
+    use std::collections::BTreeMap;
+
+    std::fs::create_dir_all(out_dir)?;
+    let terrain = TerrainField::generate_coastal_island(65, 65, 4.0, 2026)?;
+    let cell_size = 64.0_f32;
+    let mut chunks = BTreeMap::new();
+    let mut total_bytes = 0usize;
+
+    let encode_patch = |min_x: f32,
+                        min_z: f32,
+                        max_x: f32,
+                        max_z: f32,
+                        stride: u32,
+                        mat_name: &str|
+     -> Result<(Vec<u8>, f32, f32), String> {
+        let patch = terrain.build_mesh_patch(min_x, min_z, max_x, max_z, stride);
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in &patch.positions {
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        if !min_y.is_finite() {
+            min_y = -2.0;
+            max_y = 2.0;
+        }
+        let world = World {
+            meshes: vec![Mesh {
+                positions: patch
+                    .positions
+                    .iter()
+                    .map(|p| CoreVec3(p[0], p[1], p[2]))
+                    .collect(),
+                normals: patch
+                    .normals
+                    .iter()
+                    .map(|n| CoreVec3(n[0], n[1], n[2]))
+                    .collect(),
+                uvs: patch.uvs,
+                indices: patch.indices,
+                color: [0.32, 0.42, 0.28],
+                material: Some(0),
+            }],
+            materials: vec![Material {
+                name: mat_name.into(),
+                base_color: [0.32, 0.42, 0.28, 1.0],
+                roughness: 0.86,
+                metallic: 0.0,
+                shading: Shading::Standard,
+                ..Material::default()
+            }],
+            instances: vec![Instance {
+                mesh: 0,
+                transform: Transform::IDENTITY,
+            }],
+            ..World::default()
+        };
+        world.validate()?;
+        let bytes = cooked::encode_compact(&world)?;
+        Ok((bytes, min_y, max_y))
+    };
+
+    for cz in -2..=2 {
+        for cx in -2..=2 {
+            let min_x = cx as f32 * cell_size;
+            let min_z = cz as f32 * cell_size;
+            let max_x = min_x + cell_size;
+            let max_z = min_z + cell_size;
+
+            let (active_bytes, min_y, max_y) =
+                encode_patch(min_x, min_z, max_x, max_z, 1, "terrain_active")?;
+            let (hlod_bytes, _, _) = encode_patch(min_x, min_z, max_x, max_z, 4, "terrain_hlod")?;
+
+            let active_name = format!("c_{cx}_{cz}.gbew");
+            let hlod_name = format!("c_{cx}_{cz}.hlod.gbew");
+            ganbate_engine::assets::write_asset(&out_dir.join(&active_name), &active_bytes)?;
+            ganbate_engine::assets::write_asset(&out_dir.join(&hlod_name), &hlod_bytes)?;
+            total_bytes += active_bytes.len() + hlod_bytes.len();
+
+            let coord = CellCoord { cx, cz };
+            chunks.insert(
+                coord,
+                WorldChunkEntry {
+                    coord,
+                    bounds_min: [min_x, min_y, min_z],
+                    bounds_max: [max_x, max_y, max_z],
+                    estimated_bytes: active_bytes.len(),
+                    active_lod: ChunkLodEntry {
+                        url: active_name,
+                        byte_offset: 0,
+                        byte_length: active_bytes.len() as u64,
+                        content_hash: format!("{:016x}", fnv1a64(&active_bytes)),
+                    },
+                    hlod_lod: Some(ChunkLodEntry {
+                        url: hlod_name,
+                        byte_offset: 0,
+                        byte_length: hlod_bytes.len() as u64,
+                        content_hash: format!("{:016x}", fnv1a64(&hlod_bytes)),
+                    }),
+                },
+            );
+        }
+    }
+
+    let mut manifest = WorldChunkManifest {
+        schema: WORLD_MANIFEST_SCHEMA.into(),
+        world_id: "coastal_island".into(),
+        cell_size_m: cell_size,
+        active_radius_m: cell_size * 1.5,
+        hlod_radius_m: cell_size * 3.25,
+        hysteresis_m: 12.0,
+        chunks,
+        manifest_hash: 0,
+    };
+    let manifest_json = json::to_compact(&manifest.to_json())?;
+    let verified = WorldChunkManifest::from_json_bytes(manifest_json.as_bytes())?;
+    manifest.manifest_hash = verified.manifest_hash;
+    let final_json = json::to_compact(&manifest.to_json())?;
+    ganbate_engine::assets::write_asset(&out_dir.join("world-manifest.json"), final_json.as_bytes())?;
+    println!(
+        "cooked {} cells (50 .gbew files, {} KiB total) | manifest hash {:016x} -> {}",
+        manifest.chunks.len(),
+        total_bytes / 1024,
+        manifest.manifest_hash,
+        out_dir.join("world-manifest.json").display()
+    );
     Ok(())
 }

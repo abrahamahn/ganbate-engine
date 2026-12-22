@@ -70,6 +70,7 @@ export function stageCalls(
     | 'ganbate_stage_reconcile_chunks'
     | 'ganbate_stage_mark_chunk_loaded'
     | 'ganbate_stage_attach_player_model'
+    | 'ganbate_stage_attach_builtin_avatar'
     | 'ganbate_stage_detach_player_model'
     | 'ganbate_stage_run_parity_scenario'
   >,
@@ -602,6 +603,13 @@ export function stageCalls(
         'ganbate_stage_attach_player_model',
       );
       return readJson(fn(modelId >>> 0, scale, yawOffsetDeg), 'stage.attachPlayerModel');
+    },
+    attachBuiltinAvatar() {
+      const fn = reqExport(
+        x.ganbate_stage_attach_builtin_avatar,
+        'ganbate_stage_attach_builtin_avatar',
+      );
+      return readJson(fn(), 'stage.attachBuiltinAvatar');
     },
     detachPlayerModel() {
       const fn = reqExport(

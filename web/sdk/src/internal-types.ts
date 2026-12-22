@@ -414,6 +414,7 @@ export interface GanbateWasmExports {
     scale: number,
     yawOffsetDeg: number,
   ): number;
+  ganbate_stage_attach_builtin_avatar?(): number;
   ganbate_stage_detach_player_model?(): number;
   ganbate_stage_run_parity_scenario?(): number;
 }

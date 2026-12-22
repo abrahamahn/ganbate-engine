@@ -462,6 +462,8 @@ mod open_world {
             let empty_textures = vec![None; model.images.len()];
             let model_id = renderer.create_model(&mut device, model, &empty_textures)?;
             let _ = bridge.attach_player_model(&mut device, &mut renderer, model_id, 1.0, 0.0)?;
+        } else {
+            let _ = bridge.attach_builtin_explorer_avatar(&mut device, &mut renderer)?;
         }
         let mut hud = UiOverlayRenderer::default();
         let mut time = TimeOfDay {

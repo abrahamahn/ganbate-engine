@@ -344,6 +344,19 @@ pub(crate) fn attach_stage_player_model(
     })
 }
 
+/// Uploads and attaches the engine's built-in 16-joint GPU-skinned explorer avatar model.
+pub(crate) fn attach_stage_builtin_avatar() -> Result<u32, String> {
+    RT.with(|cell| match cell.borrow_mut().as_mut() {
+        None => Err("the engine is not started (ganbate_rt_start)".into()),
+        Some(rt) => {
+            let inst = rt
+                .stage_bridge
+                .attach_builtin_explorer_avatar(&mut rt.device, &mut rt.renderer)?;
+            Ok(inst.raw())
+        }
+    })
+}
+
 /// Detaches any attached skinned GLB avatar from [`StageRendererBridge`].
 pub(crate) fn detach_stage_player_model() -> Result<(), String> {
     RT.with(|cell| match cell.borrow_mut().as_mut() {

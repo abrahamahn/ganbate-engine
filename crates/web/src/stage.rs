@@ -1246,6 +1246,18 @@ pub extern "C" fn ganbate_stage_attach_player_model(
     })())
 }
 
+/// Attaches the engine's built-in 16-joint GPU-skinned explorer avatar with 5 locomotion clips.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_attach_builtin_avatar() -> u32 {
+    keep_json((|| {
+        let inst = crate::runtime::attach_stage_builtin_avatar()?;
+        json::to_compact(&Value::Object(BTreeMap::from([
+            ("instance".into(), Value::Number(f64::from(inst))),
+            ("attached".into(), Value::Bool(true)),
+        ])))
+    })())
+}
+
 /// Detaches any bound skinned glTF/GLB player avatar from the open-world stage bridge.
 #[unsafe(no_mangle)]
 pub extern "C" fn ganbate_stage_detach_player_model() -> u32 {

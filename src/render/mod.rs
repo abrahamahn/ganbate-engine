@@ -32,6 +32,7 @@ mod renderer;
 mod scene;
 pub mod sky;
 pub mod stage_bridge;
+pub mod stage_meshes;
 pub mod ui_overlay;
 
 pub use lights::{
