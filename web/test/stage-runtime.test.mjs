@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,6 +12,10 @@ const WASM_PATH = path.resolve(
   __dirname,
   '../../target/wasm32-unknown-unknown/release/ganbate_web.wasm',
 );
+const NATIVE_PLAYER_CANDIDATES = [
+  path.resolve(__dirname, '../../target/release/ganbate-player'),
+  path.resolve(__dirname, '../../target/debug/ganbate-player'),
+];
 
 const NATIVE_X86_64_M1_HASH = 'a888718b4e1a8594';
 
@@ -471,6 +476,115 @@ test('ganbate-runtime WASM runs M2-M4 playable character on open-world Shape::He
     const tourTick = stage.stepFixed(64, false);
     assert.ok(tourTick.camera.eye[1] > 9.0, `expected aerial tour eye Y>9, got ${tourTick.camera.eye[1]}`);
     stage.cancelCameraFlight();
+  } finally {
+    stage.dispose();
+  }
+});
+
+test('ganbate-runtime WASM streams cooked multi-cell .gbew chunk manifests with LOD hysteresis & budget eviction', async (t) => {
+  if (!existsSync(WASM_PATH)) {
+    t.skip(`compiled ganbate_web.wasm not found at ${WASM_PATH}`);
+    return;
+  }
+
+  const wasmBytes = readFileSync(WASM_PATH);
+  const stage = await createStageRuntime({ wasm: wasmBytes });
+  try {
+    const manifest = {
+      schema: 'ganbate.world-manifest/1',
+      worldId: 'test_archipelago',
+      cellSizeM: 64,
+      activeRadiusM: 96,
+      hlodRadiusM: 220,
+      hysteresisM: 12,
+      chunks: [
+        {
+          cx: 0,
+          cz: 0,
+          boundsMin: [0, -4, 0],
+          boundsMax: [64, 32, 64],
+          activeLod: { url: 'chunks/c_0_0.gbew', byteOffset: 0, byteLength: 160000, contentHash: '1111aaaa' },
+          hlodLod: { url: 'chunks/c_0_0.hlod.gbew', byteOffset: 160000, byteLength: 32000, contentHash: '1111bbbb' },
+        },
+        {
+          cx: 1,
+          cz: 0,
+          boundsMin: [64, -4, 0],
+          boundsMax: [128, 32, 64],
+          activeLod: { url: 'chunks/c_1_0.gbew', byteOffset: 192000, byteLength: 160000, contentHash: '2222aaaa' },
+          hlodLod: { url: 'chunks/c_1_0.hlod.gbew', byteOffset: 352000, byteLength: 32000, contentHash: '2222bbbb' },
+        },
+        {
+          cx: 2,
+          cz: 1,
+          boundsMin: [128, -4, 64],
+          boundsMax: [192, 32, 128],
+          activeLod: { url: 'chunks/c_2_1.gbew', byteOffset: 384000, byteLength: 160000, contentHash: '3333aaaa' },
+          hlodLod: { url: 'chunks/c_2_1.hlod.gbew', byteOffset: 544000, byteLength: 32000, contentHash: '3333bbbb' },
+        },
+      ],
+    };
+
+    stage.setCamera([32, 10, 32], [32, 0, 0], 46, 16 / 9);
+    const diff0 = stage.attachChunkManifest(manifest, 300_000);
+    assert.equal(diff0.load.length, 3);
+    assert.equal(diff0.load[0].cx, 0);
+    assert.equal(diff0.load[0].cz, 0);
+    assert.equal(diff0.load[0].tier, 'active_full');
+    assert.equal(diff0.load[2].tier, 'hlod_proxy');
+
+    const m0 = stage.markChunkLoaded(0, 0, 'active_full', 160_000, '1111aaaa');
+    assert.equal(m0.ok, true);
+    assert.equal(m0.resident_count, 1);
+
+    const m1 = stage.markChunkLoaded(1, 0, 'active_full', 160_000, '2222aaaa');
+    assert.equal(m1.ok, true);
+    // Hard 300 KB cap must evict the older/farther chunk so total stays <= 300 KB.
+    assert.ok(m1.resident_bytes <= 300_000, `expected <= 300000 bytes, got ${m1.resident_bytes}`);
+
+    const diff1 = stage.reconcileChunks();
+    assert.equal(diff1.manifest_hash, diff0.manifest_hash);
+  } finally {
+    stage.dispose();
+  }
+});
+
+test('Native x86_64 ganbate-player --verify-parity matches browser ganbate_web.wasm 64-bit state_hash bit-for-bit', async (t) => {
+  if (!existsSync(WASM_PATH)) {
+    t.skip(`compiled ganbate_web.wasm not found at ${WASM_PATH}`);
+    return;
+  }
+  const nativeBin = NATIVE_PLAYER_CANDIDATES.find((p) => existsSync(p));
+  if (!nativeBin) {
+    t.skip('compiled native ganbate-player binary not found in target/{release,debug}');
+    return;
+  }
+
+  const nativeStdout = execFileSync(nativeBin, ['--verify-parity'], {
+    encoding: 'utf8',
+    timeout: 30_000,
+  }).trim();
+  const nativeReport = JSON.parse(nativeStdout);
+
+  const wasmBytes = readFileSync(WASM_PATH);
+  const stage = await createStageRuntime({ wasm: wasmBytes });
+  try {
+    const wasmReport = stage.runParityScenario();
+    assert.equal(wasmReport.total_steps, 128);
+    assert.equal(
+      wasmReport.state_hash,
+      nativeReport.state_hash,
+      `WASM state_hash (${wasmReport.state_hash}) must match Native x86_64 ganbate-player (${nativeReport.state_hash}) bit-for-bit`,
+    );
+    assert.equal(wasmReport.physics_hash, nativeReport.physics_hash);
+    assert.equal(wasmReport.chunk_manifest_hash, nativeReport.chunk_manifest_hash);
+    assert.equal(wasmReport.resident_chunks, nativeReport.resident_chunks);
+    assert.equal(wasmReport.resident_chunk_bytes, nativeReport.resident_chunk_bytes);
+    assert.equal(wasmReport.active_full_cells, nativeReport.active_full_cells);
+    assert.equal(wasmReport.hlod_proxy_cells, nativeReport.hlod_proxy_cells);
+    assert.equal(wasmReport.nav_waypoints, nativeReport.nav_waypoints);
+    assert.equal(wasmReport.landmarks_total, nativeReport.landmarks_total);
+    assert.equal(wasmReport.physics_impacts, nativeReport.physics_impacts);
   } finally {
     stage.dispose();
   }

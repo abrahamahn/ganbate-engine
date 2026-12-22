@@ -15,7 +15,7 @@ use ganbate_runtime::character::LocomotionConfig;
 use ganbate_runtime::foliage::FoliageRule;
 use ganbate_runtime::input::Action;
 use ganbate_runtime::math::CameraFrame;
-use ganbate_runtime::streaming::StreamingConfig;
+use ganbate_runtime::streaming::{CellTier, StreamingConfig};
 use ganbate_runtime::terrain::{SculptBrush, TerrainField};
 use ganbate_runtime::world_props::DynamicPropShape;
 use ganbate_runtime::{DEFAULT_FIXED_DT, StageRuntime, StageTickReport, snapshot};
@@ -1163,5 +1163,107 @@ pub unsafe extern "C" fn ganbate_stage_eval_camera_path(
             ),
             ("fov_y_deg".into(), Value::Number(f64::from(cam.fov_y_deg))),
         ])))
+    })())
+}
+
+/// Parses and attaches a cooked multi-cell `.gbew` chunk manifest (`ganbate.world-manifest/1`),
+/// returning the initial priority-ordered residency diff JSON.
+///
+/// # Safety
+/// `doc_ptr` must address `doc_len` readable UTF-8 JSON bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_attach_chunk_manifest(
+    doc_ptr: *const u8,
+    doc_len: usize,
+    max_resident_bytes: u32,
+) -> u32 {
+    let raw = unsafe { bytes(doc_ptr, doc_len) };
+    keep_json((|| {
+        let diff = STAGE.with(|cell| {
+            cell.borrow_mut()
+                .attach_chunk_manifest_json(raw, max_resident_bytes as usize)
+        })?;
+        json::to_compact(&diff.to_json())
+    })())
+}
+
+/// Reconciles the attached [`StreamingChunkLoader`] around the current player/camera focus,
+/// returning priority-ordered load/unload residency diff JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_reconcile_chunks() -> u32 {
+    keep_json((|| {
+        let diff = STAGE
+            .with(|cell| cell.borrow_mut().reconcile_chunk_loader())
+            .ok_or("no chunk manifest attached")?;
+        json::to_compact(&diff.to_json())
+    })())
+}
+
+/// Marks a cooked `.gbew` chunk as resident (`tier_code`: `0` = `ActiveFull`, `1` = `HlodProxy`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_mark_chunk_loaded(
+    cx: i32,
+    cz: i32,
+    tier_code: u32,
+    byte_len: u32,
+    payload_hash_lo: u32,
+    payload_hash_hi: u32,
+) -> u32 {
+    let tier = if tier_code == 0 {
+        CellTier::ActiveFull
+    } else {
+        CellTier::HlodProxy
+    };
+    let hash = (u64::from(payload_hash_hi) << 32) | u64::from(payload_hash_lo);
+    let (ok, count, bytes_total) = STAGE.with(|cell| {
+        let mut rt = cell.borrow_mut();
+        let ok = rt.mark_chunk_loaded(cx, cz, tier, byte_len as usize, hash);
+        let (c, b) = rt
+            .chunk_loader()
+            .map_or((0, 0), |l| (l.resident_chunks().len(), l.resident_bytes()));
+        (ok, c, b)
+    });
+    keep_ok(Value::Object(BTreeMap::from([
+        ("ok".into(), Value::Bool(ok)),
+        ("resident_count".into(), Value::Number(count as f64)),
+        ("resident_bytes".into(), Value::Number(bytes_total as f64)),
+    ])))
+}
+
+/// Attaches a loaded skinned glTF/GLB model (`modelId`) to the open-world playable character rig.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_attach_player_model(
+    model_id: u32,
+    scale: f32,
+    yaw_offset_deg: f32,
+) -> u32 {
+    keep_json((|| {
+        let inst = crate::runtime::attach_stage_player_model(model_id, scale, yaw_offset_deg)?;
+        json::to_compact(&Value::Object(BTreeMap::from([
+            ("instance".into(), Value::Number(f64::from(inst))),
+            ("attached".into(), Value::Bool(true)),
+        ])))
+    })())
+}
+
+/// Detaches any bound skinned glTF/GLB player avatar from the open-world stage bridge.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_detach_player_model() -> u32 {
+    keep_json((|| {
+        crate::runtime::detach_stage_player_model()?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "detached".into(),
+            Value::Bool(true),
+        )])))
+    })())
+}
+
+/// Runs the canonical open-world determinism parity scenario identically to native
+/// `ganbate-player --verify-parity` and returns compact JSON containing the exact 64-bit `state_hash`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_run_parity_scenario() -> u32 {
+    keep_json((|| {
+        let summary = ganbate_runtime::parity::run_canonical_open_world_parity_scenario()?;
+        summary.to_json_compact()
     })())
 }

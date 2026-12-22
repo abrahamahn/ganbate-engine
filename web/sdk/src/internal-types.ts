@@ -395,4 +395,25 @@ export interface GanbateWasmExports {
     progress: number,
     aspect: number,
   ): number;
+  ganbate_stage_attach_chunk_manifest?(
+    docPtr: number,
+    docLen: number,
+    maxResidentBytes: number,
+  ): number;
+  ganbate_stage_reconcile_chunks?(): number;
+  ganbate_stage_mark_chunk_loaded?(
+    cx: number,
+    cz: number,
+    tierCode: number,
+    byteLen: number,
+    payloadHashLo: number,
+    payloadHashHi: number,
+  ): number;
+  ganbate_stage_attach_player_model?(
+    modelId: number,
+    scale: number,
+    yawOffsetDeg: number,
+  ): number;
+  ganbate_stage_detach_player_model?(): number;
+  ganbate_stage_run_parity_scenario?(): number;
 }

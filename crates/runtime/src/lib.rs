@@ -25,6 +25,7 @@ pub mod game_stage;
 pub mod input;
 pub mod math;
 pub mod navigation;
+pub mod parity;
 pub mod playback;
 pub mod snapshot;
 pub mod stage;
@@ -59,7 +60,10 @@ use crate::input::{Action, InputAccumulator, InputState};
 use crate::math::{CameraFrame, StateHasher, Vec3};
 use crate::playback::SequencePlayer;
 use crate::stage::{LocalTransform, PrefabLibrary, StageEntity, StageWorld};
-use crate::streaming::{StreamTelemetry, StreamingConfig, WorldPartitionStreamer};
+use crate::streaming::{
+    CellCoord, CellTier, ChunkResidencyDiff, StreamTelemetry, StreamingChunkLoader,
+    StreamingConfig, WorldChunkManifest, WorldPartitionStreamer,
+};
 use crate::terrain::TerrainField;
 use crate::world_ai::WorldAiSystem;
 use crate::world_env::WorldEnvironment;
@@ -152,6 +156,7 @@ pub struct StageRuntime {
     terrain_body: Option<BodyId>,
     foliage_rules: Vec<FoliageRule>,
     streamer: Option<WorldPartitionStreamer>,
+    chunk_loader: Option<StreamingChunkLoader>,
     world_seed: u64,
     last_stream: Option<StreamTelemetry>,
     /// Live dynamic physics entities bound directly to `StageWorld` entities (`entity_id -> (BodyId, visual_scale)`).
@@ -208,6 +213,7 @@ impl StageRuntime {
             terrain_body: None,
             foliage_rules: Vec::new(),
             streamer: None,
+            chunk_loader: None,
             world_seed: 1337,
             last_stream: None,
             dynamic_entities: BTreeMap::new(),
@@ -956,6 +962,69 @@ impl StageRuntime {
         &self.env
     }
 
+    /// Attaches a cooked multi-cell `.gbew` [`WorldChunkManifest`] and reconciles initial residency.
+    pub fn attach_chunk_manifest(
+        &mut self,
+        manifest: WorldChunkManifest,
+        max_resident_bytes: usize,
+    ) -> ChunkResidencyDiff {
+        let mut loader = StreamingChunkLoader::new(manifest, max_resident_bytes);
+        let focus = self.current_focus_world();
+        let diff = loader.reconcile(focus);
+        self.chunk_loader = Some(loader);
+        diff
+    }
+
+    /// Parses and attaches a JSON `ganbate.world-manifest/1` chunk manifest.
+    pub fn attach_chunk_manifest_json(
+        &mut self,
+        bytes: &[u8],
+        max_resident_bytes: usize,
+    ) -> Result<ChunkResidencyDiff, String> {
+        let manifest = WorldChunkManifest::from_json_bytes(bytes)?;
+        Ok(self.attach_chunk_manifest(manifest, max_resident_bytes))
+    }
+
+    /// Reconciles the attached [`StreamingChunkLoader`] around the current player/camera focus.
+    pub fn reconcile_chunk_loader(&mut self) -> Option<ChunkResidencyDiff> {
+        let focus = self.current_focus_world();
+        self.chunk_loader.as_mut().map(|l| l.reconcile(focus))
+    }
+
+    /// Records a cooked chunk as resident in the attached [`StreamingChunkLoader`].
+    pub fn mark_chunk_loaded(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        tier: CellTier,
+        byte_len: usize,
+        payload_hash: u64,
+    ) -> bool {
+        self.chunk_loader
+            .as_mut()
+            .is_some_and(|l| l.mark_loaded(CellCoord { cx, cz }, tier, byte_len, payload_hash))
+    }
+
+    pub fn chunk_loader(&self) -> Option<&StreamingChunkLoader> {
+        self.chunk_loader.as_ref()
+    }
+
+    fn current_focus_world(&self) -> [f64; 3] {
+        let local_focus = self
+            .last_character
+            .map(|c| c.feet_position)
+            .unwrap_or(self.camera.eye);
+        if let Some(streamer) = &self.streamer {
+            streamer.origin.local_to_world(local_focus)
+        } else {
+            [
+                f64::from(local_focus[0]),
+                f64::from(local_focus[1]),
+                f64::from(local_focus[2]),
+            ]
+        }
+    }
+
     /// Configures deterministic time-of-day, day-cycle speed (hours/sec), weather preset, and
     /// drifting petal density on the stage runtime.
     pub fn set_environment(
@@ -1550,14 +1619,13 @@ impl StageRuntime {
         }
 
         // 2c. Update open-world streaming cells & floating-origin tracking around the active focus.
+        let focus_world = self.current_focus_world();
         if let (Some(streamer), Some(terrain)) = (&mut self.streamer, &self.terrain) {
-            let local_focus = self
-                .last_character
-                .map(|c| c.feet_position)
-                .unwrap_or(self.camera.eye);
-            let world_focus = streamer.origin.local_to_world(local_focus);
             self.last_stream =
-                Some(streamer.update(world_focus, terrain, &self.foliage_rules, self.world_seed));
+                Some(streamer.update(focus_world, terrain, &self.foliage_rules, self.world_seed));
+        }
+        if let Some(loader) = &mut self.chunk_loader {
+            let _ = loader.reconcile(focus_world);
         }
 
         // 3. Recompute world hierarchy before spawning VFX / spatial audio at world positions.
@@ -1641,6 +1709,10 @@ impl StageRuntime {
             h.write_vec3(ch.velocity);
             h.write_f32_quantized(ch.facing_yaw_rad);
             h.write_bool(ch.grounded);
+        }
+        if let Some(loader) = &self.chunk_loader {
+            h.write_bool(true);
+            h.write_u64(loader.state_hash());
         }
         h.finish()
     }

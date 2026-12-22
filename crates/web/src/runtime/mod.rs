@@ -322,6 +322,40 @@ pub(crate) fn clear_stage_renderer() -> Result<(), String> {
     })
 }
 
+/// Attaches a loaded skinned glTF/GLB model (`ModelId`) to the open-world playable character rig.
+pub(crate) fn attach_stage_player_model(
+    model_raw: u32,
+    scale: f32,
+    yaw_offset_deg: f32,
+) -> Result<u32, String> {
+    RT.with(|cell| match cell.borrow_mut().as_mut() {
+        None => Err("the engine is not started (ganbate_rt_start)".into()),
+        Some(rt) => {
+            let model_id = ganbate_engine::render::ModelId::from_raw(model_raw);
+            let inst = rt.stage_bridge.attach_player_model(
+                &mut rt.device,
+                &mut rt.renderer,
+                model_id,
+                scale,
+                yaw_offset_deg,
+            )?;
+            Ok(inst.raw())
+        }
+    })
+}
+
+/// Detaches any attached skinned GLB avatar from [`StageRendererBridge`].
+pub(crate) fn detach_stage_player_model() -> Result<(), String> {
+    RT.with(|cell| match cell.borrow_mut().as_mut() {
+        None => Ok(()),
+        Some(rt) => {
+            rt.stage_bridge
+                .detach_player_model(&mut rt.device, &mut rt.renderer);
+            Ok(())
+        }
+    })
+}
+
 /// Replaces the Look (the file's look block; its views, time and weather are ignored).
 ///
 /// # Safety

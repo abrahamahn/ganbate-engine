@@ -960,3 +960,75 @@ fn open_world_weather_wind_scarf_and_cinematic_camera_tour() {
         "expected player movement input to cancel active camera tour"
     );
 }
+
+#[test]
+fn cooked_chunk_manifest_hysteresis_priority_eviction_and_parity_are_deterministic() {
+    use crate::streaming::{CellCoord, CellTier, StreamingChunkLoader, WorldChunkManifest};
+
+    let terrain = TerrainField::generate_coastal_island(65, 65, 4.0, 2026).expect("island");
+    let manifest = WorldChunkManifest::from_terrain_grid("coastal_island", &terrain, 64.0, -2, 2);
+    assert_eq!(manifest.chunks.len(), 25);
+
+    // JSON round-trip preserves exact manifest hash.
+    let encoded = ganbate_core::json::to_compact(&manifest.to_json()).expect("encode");
+    let decoded = WorldChunkManifest::from_json_bytes(encoded.as_bytes()).expect("decode");
+    assert_eq!(decoded.manifest_hash, manifest.manifest_hash);
+    assert_eq!(decoded.chunks.len(), 25);
+
+    // Priority ordering: ActiveFull near chunks appear strictly before HlodProxy chunks.
+    let mut loader = StreamingChunkLoader::new(decoded, 400_000);
+    let diff0 = loader.reconcile([0.0, 0.0, 0.0]);
+    assert!(!diff0.load.is_empty());
+    assert_eq!(diff0.load[0].tier, CellTier::ActiveFull);
+    let first_hlod = diff0
+        .load
+        .iter()
+        .position(|r| r.tier == CellTier::HlodProxy);
+    let last_active = diff0
+        .load
+        .iter()
+        .rposition(|r| r.tier == CellTier::ActiveFull);
+    if let (Some(a), Some(h)) = (last_active, first_hlod) {
+        assert!(a < h, "all ActiveFull chunks must be prioritized before HlodProxy chunks");
+    }
+
+    // Mark a boundary chunk resident as ActiveFull and verify LOD hysteresis prevents thrashing
+    // when stepping slightly past active_radius_m (within hysteresis_m).
+    let origin_cell = CellCoord { cx: 0, cz: 0 };
+    assert!(loader.mark_loaded(origin_cell, CellTier::ActiveFull, 120_000, 0x1111));
+    let cell_center = loader.manifest().chunks[&origin_cell].center_world();
+    let edge_x = cell_center[0] + f64::from(loader.manifest().active_radius_m) + 3.0;
+    let diff_hyst = loader.reconcile([edge_x, 0.0, cell_center[2]]);
+    assert!(
+        !diff_hyst.load.iter().any(|r| r.coord == origin_cell),
+        "hysteresis band must prevent thrashing origin chunk down to HLOD"
+    );
+
+    // Hard memory budget eviction removes farthest chunks first while keeping nearest resident.
+    let near = CellCoord { cx: 0, cz: 0 };
+    let mid = CellCoord { cx: 1, cz: 0 };
+    let far = CellCoord { cx: 2, cz: 2 };
+    let _ = loader.reconcile([32.0, 0.0, 32.0]);
+    loader.mark_loaded(near, CellTier::ActiveFull, 180_000, 1);
+    loader.mark_loaded(mid, CellTier::ActiveFull, 180_000, 2);
+    loader.mark_loaded(far, CellTier::HlodProxy, 180_000, 3);
+    let diff_budget = loader.reconcile([32.0, 0.0, 32.0]);
+    assert!(
+        diff_budget.resident_bytes <= 400_000,
+        "resident_bytes {} exceeded 400_000 budget",
+        diff_budget.resident_bytes
+    );
+    assert!(
+        loader.resident_chunks().contains_key(&near),
+        "nearest chunk must be retained under memory pressure"
+    );
+
+    // Canonical open-world parity scenario is 100% deterministic across repeated runs.
+    let a = crate::parity::run_canonical_open_world_parity_scenario().expect("parity a");
+    let b = crate::parity::run_canonical_open_world_parity_scenario().expect("parity b");
+    assert_eq!(a, b);
+    assert_eq!(a.total_steps, 128);
+    assert!(a.resident_chunks >= 4);
+    assert!(a.nav_waypoints >= 2);
+    assert!(a.landmarks_total >= 3);
+}

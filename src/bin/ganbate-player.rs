@@ -13,12 +13,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut look_path: Option<String> = None;
     let mut high = false;
     let mut open_world_mode = false;
+    let mut verify_parity = false;
+    let mut player_glb: Option<String> = None;
     let mut size = (1600u32, 900u32);
     while let Some(flag) = args.next_arg() {
         match flag.as_str() {
             "--look" => look_path = Some(args.value(&flag)?),
             "--high" => high = true,
             "--open-world" => open_world_mode = true,
+            "--verify-parity" => verify_parity = true,
+            "--player-glb" => player_glb = Some(args.value(&flag)?),
             "--size" => size = args.size_wxh(&flag)?,
             "--frames" => {
                 let n = args.parsed::<u64>(&flag)?;
@@ -30,9 +34,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--scene" => scene_path = Some(args.value(&flag)?),
             "--help" => {
                 println!(
-                    "ganbate-player [--open-world] [--frames N] [--scene world.gbew] [--look look.json] [--high] [--size WxH]\n\
+                    "ganbate-player [--open-world [--player-glb rig.glb]] [--verify-parity] [--frames N] [--scene world.gbew] [--look look.json] [--high] [--size WxH]\n\
                      Without a Look file or materials: Space or click pauses, arrows orbit, Esc closes.\n\
-                     With --open-world: launches pure-Rust playable island (WASD move, Shift sprint, Space jump, B sculpt ridge, drag/arrows look).\n{}",
+                     With --open-world: launches pure-Rust playable island (WASD move, Shift sprint, Space jump, B sculpt ridge, drag/arrows look).\n\
+                     With --verify-parity: runs headless canonical 160 Hz open-world parity scenario (0 LOC TypeScript) and emits canonical JSON with 64-bit state_hash.\n{}",
                     stylized::HELP
                 );
                 return Ok(());
@@ -40,8 +45,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option {flag}").into()),
         }
     }
+    if verify_parity {
+        let summary = ganbate_runtime::parity::run_canonical_open_world_parity_scenario()
+            .map_err(|e| format!("parity scenario failed: {e}"))?;
+        let json = summary
+            .to_json_compact()
+            .map_err(|e| format!("parity JSON encode failed: {e}"))?;
+        println!("{json}");
+        return Ok(());
+    }
     if open_world_mode {
-        return open_world::run(look_path.as_deref(), limit, high, size);
+        return open_world::run(look_path.as_deref(), player_glb.as_deref(), limit, high, size);
     }
     if let Some(p) = &scene_path {
         let world = load_world(Path::new(p))?;
@@ -391,6 +405,7 @@ mod open_world {
 
     pub fn run(
         look_path: Option<&str>,
+        player_glb: Option<&str>,
         limit: Option<u64>,
         high: bool,
         size: (u32, u32),
@@ -441,6 +456,13 @@ mod open_world {
         let _ = stage.step_fixed(16);
 
         let mut bridge = StageRendererBridge::new();
+        if let Some(glb_path) = player_glb {
+            let raw = std::fs::read(glb_path)?;
+            let model = ganbate_engine::assets::model::load_glb(&raw)?;
+            let empty_textures = vec![None; model.images.len()];
+            let model_id = renderer.create_model(&mut device, model, &empty_textures)?;
+            let _ = bridge.attach_player_model(&mut device, &mut renderer, model_id, 1.0, 0.0)?;
+        }
         let mut hud = UiOverlayRenderer::default();
         let mut time = TimeOfDay {
             hours: 16.5,

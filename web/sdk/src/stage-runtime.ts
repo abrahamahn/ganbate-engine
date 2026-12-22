@@ -66,6 +66,12 @@ export function stageCalls(
     | 'ganbate_stage_start_camera_tour'
     | 'ganbate_stage_cancel_camera_flight'
     | 'ganbate_stage_eval_camera_path'
+    | 'ganbate_stage_attach_chunk_manifest'
+    | 'ganbate_stage_reconcile_chunks'
+    | 'ganbate_stage_mark_chunk_loaded'
+    | 'ganbate_stage_attach_player_model'
+    | 'ganbate_stage_detach_player_model'
+    | 'ganbate_stage_run_parity_scenario'
   >,
   scratch: WasmScratch,
 ): GanbateStageRuntime {
@@ -562,6 +568,54 @@ export function stageCalls(
         readonly target: readonly [number, number, number];
         readonly fov_y_deg: number;
       }>(fn(stopsP, stopsB.byteLength, progress, aspect), 'stage.evalCameraPath');
+    },
+    attachChunkManifest(manifest, maxResidentBytes = 32 * 1024 * 1024) {
+      const fn = reqExport(
+        x.ganbate_stage_attach_chunk_manifest,
+        'ganbate_stage_attach_chunk_manifest',
+      );
+      const docB = toBytes(manifest);
+      const [docP] = scratch.place(docB);
+      return readJson(
+        fn(docP, docB.byteLength, maxResidentBytes >>> 0),
+        'stage.attachChunkManifest',
+      );
+    },
+    reconcileChunks() {
+      const fn = reqExport(x.ganbate_stage_reconcile_chunks, 'ganbate_stage_reconcile_chunks');
+      return readJson(fn(), 'stage.reconcileChunks');
+    },
+    markChunkLoaded(cx, cz, tier, byteLength, payloadHashHex = '0') {
+      const fn = reqExport(x.ganbate_stage_mark_chunk_loaded, 'ganbate_stage_mark_chunk_loaded');
+      const clean = payloadHashHex.replace(/^0x/i, '') || '0';
+      const v = BigInt(`0x${clean}`);
+      const lo = Number(v & 0xffff_ffffn) >>> 0;
+      const hi = Number((v >> 32n) & 0xffff_ffffn) >>> 0;
+      return readJson(
+        fn(cx | 0, cz | 0, tier === 'active_full' ? 0 : 1, byteLength >>> 0, lo, hi),
+        'stage.markChunkLoaded',
+      );
+    },
+    attachPlayerModel(modelId, scale = 1, yawOffsetDeg = 0) {
+      const fn = reqExport(
+        x.ganbate_stage_attach_player_model,
+        'ganbate_stage_attach_player_model',
+      );
+      return readJson(fn(modelId >>> 0, scale, yawOffsetDeg), 'stage.attachPlayerModel');
+    },
+    detachPlayerModel() {
+      const fn = reqExport(
+        x.ganbate_stage_detach_player_model,
+        'ganbate_stage_detach_player_model',
+      );
+      readJson(fn(), 'stage.detachPlayerModel');
+    },
+    runParityScenario() {
+      const fn = reqExport(
+        x.ganbate_stage_run_parity_scenario,
+        'ganbate_stage_run_parity_scenario',
+      );
+      return readJson(fn(), 'stage.runParityScenario');
     },
     dispose() {
       scratch.free();

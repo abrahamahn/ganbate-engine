@@ -20,10 +20,12 @@ use ganbate_runtime::terrain::{SPLAT_CLIFF, SPLAT_GRASS, SPLAT_SAND, SPLAT_STONE
 use ganbate_runtime::{StageRuntime, StageTickReport};
 
 use super::math::{M4, V3, cross, normalize};
+use super::models::{ModelId, ModelInstance};
 use super::props::{
     BlendMode, MaterialDesc, MeshData, PropInstance, PropMaterial, PropMesh, PropTexture,
 };
 use super::renderer::Renderer;
+use crate::anim::Pose;
 use crate::gpu::{Device, Result};
 use crate::world::Shading;
 
@@ -44,6 +46,16 @@ struct GpuEntity {
     kind: u8,
     mat_kind: u8,
     inst: PropInstance,
+}
+
+struct AttachedPlayerModel {
+    instance: ModelInstance,
+    scale: f32,
+    yaw_offset_deg: f32,
+    head_node: Option<usize>,
+    neck_node: Option<usize>,
+    scarf_node: Option<usize>,
+    clip_map: BTreeMap<String, usize>,
 }
 
 struct SharedAssets {
@@ -100,6 +112,7 @@ pub struct StageRendererBridge {
     assets: Option<SharedAssets>,
     cells: BTreeMap<CellCoord, GpuCell>,
     entities: BTreeMap<String, GpuEntity>,
+    player_model: Option<AttachedPlayerModel>,
     terrain_revision: u64,
     last_stats: StageGpuStats,
 }
@@ -116,6 +129,7 @@ impl StageRendererBridge {
             assets: None,
             cells: BTreeMap::new(),
             entities: BTreeMap::new(),
+            player_model: None,
             terrain_revision: 0,
             last_stats: StageGpuStats::default(),
         }
@@ -125,8 +139,83 @@ impl StageRendererBridge {
         self.last_stats
     }
 
+    pub fn has_player_model(&self) -> bool {
+        self.player_model.is_some()
+    }
+
+    /// Binds a real skinned glTF/GLB [`ModelId`] to the live open-world playable character rig so
+    /// [`StageRuntime`]'s locomotion `AnimGraphRuntime` clip blends, neck/head gaze rotation, and
+    /// Verlet scarf anchor drive the skinned skeleton directly on the GPU render path.
+    pub fn attach_player_model(
+        &mut self,
+        device: &mut Device<'_>,
+        renderer: &mut Renderer,
+        model: ModelId,
+        scale: f32,
+        yaw_offset_deg: f32,
+    ) -> Result<ModelInstance> {
+        self.detach_player_model(device, renderer);
+        let (head_node, neck_node, scarf_node, clip_map) = {
+            let m = renderer.model(model)?;
+            let mut head = None;
+            let mut neck = None;
+            let mut scarf = None;
+            for (idx, n) in m.nodes.iter().enumerate() {
+                let lower = n.name.to_ascii_lowercase();
+                if head.is_none() && lower.contains("head") {
+                    head = Some(idx);
+                }
+                if neck.is_none() && lower.contains("neck") {
+                    neck = Some(idx);
+                }
+                if scarf.is_none()
+                    && (lower.contains("scarf")
+                        || lower.contains("spine_03")
+                        || lower.contains("chest")
+                        || lower.contains("collar"))
+                {
+                    scarf = Some(idx);
+                }
+            }
+            let mut clips = BTreeMap::new();
+            for (idx, c) in m.clips.iter().enumerate() {
+                clips.insert(c.name.to_ascii_lowercase(), idx);
+            }
+            (head, neck, scarf, clips)
+        };
+        let hidden = mat4_from_trs_deg([0.0; 3], [0.0; 3], [0.001; 3]);
+        let instance = renderer.create_model_instance(device, model, &hidden)?;
+        renderer.set_model_instance(instance, &hidden, false)?;
+        self.player_model = Some(AttachedPlayerModel {
+            instance,
+            scale: if scale.is_finite() && scale > 0.01 {
+                scale
+            } else {
+                1.0
+            },
+            yaw_offset_deg: if yaw_offset_deg.is_finite() {
+                yaw_offset_deg
+            } else {
+                0.0
+            },
+            head_node,
+            neck_node,
+            scarf_node,
+            clip_map,
+        });
+        Ok(instance)
+    }
+
+    /// Detaches any bound skinned GLB player avatar, reverting cleanly to the articulated fallback rig.
+    pub fn detach_player_model(&mut self, device: &mut Device<'_>, renderer: &mut Renderer) {
+        if let Some(pm) = self.player_model.take() {
+            renderer.destroy_model_instance(device, pm.instance);
+        }
+    }
+
     /// Releases all GPU meshes, materials, textures, and prop instances owned by this bridge.
     pub fn destroy(&mut self, device: &mut Device<'_>, renderer: &mut Renderer) {
+        self.detach_player_model(device, renderer);
         for cell in self.cells.values() {
             renderer.destroy_prop_instance(cell.terrain_inst);
             renderer.destroy_prop_mesh(device, cell.terrain_mesh);
@@ -352,8 +441,10 @@ impl StageRendererBridge {
             }
         }
 
-        // 3. Sync articulated multi-limb 3D playable character rig + gaze head + trailing Verlet scarf.
+        // 3. Sync playable character rig (attached skinned GLB avatar OR articulated multi-limb
+        //    procedural traveler rig) + gaze head + trailing Verlet wind scarf.
         let assets = self.assets.as_ref().expect("assets initialized");
+        let zero = mat4_from_trs_deg([0.0; 3], [0.0; 3], [0.001; 3]);
         if let Some(ch) = &report.character {
             let yaw_deg = ch.facing_yaw_rad.to_degrees();
             let crouch_y = if ch.crouching { 0.72 } else { 1.0 };
@@ -369,72 +460,124 @@ impl StageRendererBridge {
             } else {
                 0.0
             };
-            let root_m = mat4_from_trs_deg(
-                [
-                    ch.feet_position[0],
-                    ch.feet_position[1] + bob,
-                    ch.feet_position[2],
-                ],
-                [0.0, yaw_deg, 0.0],
-                [1.0, 1.0, 1.0],
-            );
-
-            // Cloak torso
-            let body_m = mat4_mul(
-                &root_m,
-                &mat4_from_trs_deg(
-                    [0.0, 0.96 * crouch_y, 0.0],
-                    [stride_amp * 6.0, 0.0, 0.0],
-                    [0.38, 0.62 * crouch_y, 0.26],
-                ),
-            );
-            renderer.set_prop_instance(assets.player_body_inst, &body_m, true)?;
-
-            // Shoulders mantle + Left/Right arms + Left/Right striding legs
-            let limb_locals = [
-                // 0: shoulder mantle
-                mat4_from_trs_deg([0.0, 1.24 * crouch_y, 0.0], [0.0; 3], [0.54, 0.14, 0.30]),
-                // 1: left arm
-                mat4_from_trs_deg(
-                    [-0.28, 0.94 * crouch_y, 0.0],
-                    [swing_deg, 0.0, 6.0],
-                    [0.12, 0.48 * crouch_y, 0.12],
-                ),
-                // 2: right arm
-                mat4_from_trs_deg(
-                    [0.28, 0.94 * crouch_y, 0.0],
-                    [-swing_deg, 0.0, -6.0],
-                    [0.12, 0.48 * crouch_y, 0.12],
-                ),
-                // 3: left leg
-                mat4_from_trs_deg(
-                    [-0.12, 0.34 * crouch_y, 0.0],
-                    [-swing_deg * 1.15, 0.0, 0.0],
-                    [0.14, 0.66 * crouch_y, 0.15],
-                ),
-                // 4: right leg
-                mat4_from_trs_deg(
-                    [0.12, 0.34 * crouch_y, 0.0],
-                    [swing_deg * 1.15, 0.0, 0.0],
-                    [0.14, 0.66 * crouch_y, 0.15],
-                ),
-            ];
-            for (&inst, local) in assets.player_limbs.iter().zip(limb_locals.iter()) {
-                let m = mat4_mul(&root_m, local);
-                renderer.set_prop_instance(inst, &m, true)?;
-            }
-
             let gaze_yaw = report.anim_graph.as_ref().map_or(0.0, |a| a.gaze_yaw_deg);
-            let head_m = mat4_from_trs_deg(
-                [
-                    ch.feet_position[0],
-                    ch.feet_position[1] + 1.54 * crouch_y + bob,
-                    ch.feet_position[2],
-                ],
-                [0.0, yaw_deg + gaze_yaw, 0.0],
-                [0.21, 0.23, 0.21],
-            );
-            renderer.set_prop_instance(assets.player_head_inst, &head_m, true)?;
+            let gaze_pitch = report.anim_graph.as_ref().map_or(0.0, |a| a.gaze_pitch_deg);
+            let mut scarf_anchor_world: Option<V3> = None;
+
+            if let Some(pm) = &self.player_model {
+                // Hide procedural box/sphere fallback while a real skinned GLB avatar is bound.
+                renderer.set_prop_instance(assets.player_body_inst, &zero, false)?;
+                for &inst in &assets.player_limbs {
+                    renderer.set_prop_instance(inst, &zero, false)?;
+                }
+                renderer.set_prop_instance(assets.player_head_inst, &zero, false)?;
+
+                let model_m = mat4_from_trs_deg(
+                    ch.feet_position,
+                    [0.0, yaw_deg + pm.yaw_offset_deg, 0.0],
+                    [pm.scale, pm.scale * crouch_y, pm.scale],
+                );
+                {
+                    let (pose, model) = renderer.model_pose_and_model(pm.instance)?;
+                    *pose = Pose::rest(model);
+                    if let Some(ag) = &report.anim_graph {
+                        for layer in &ag.clips {
+                            if let Some(clip_idx) = resolve_clip_index(&pm.clip_map, &layer.clip) {
+                                let dur = model.clips[clip_idx].duration.max(1e-4);
+                                let t = layer.time_s.rem_euclid(dur);
+                                pose.apply(model, clip_idx, t, layer.weight);
+                            }
+                        }
+                    }
+                    let yaw_rad = gaze_yaw.to_radians();
+                    let pitch_rad = gaze_pitch.to_radians();
+                    if let Some(neck) = pm.neck_node
+                        && neck < pose.rotation.len()
+                    {
+                        let q = quat_from_euler_yxz(yaw_rad * 0.35, pitch_rad * 0.35);
+                        pose.rotation[neck] = quat_mul(pose.rotation[neck], q);
+                    }
+                    if let Some(head) = pm.head_node
+                        && head < pose.rotation.len()
+                    {
+                        let q = quat_from_euler_yxz(yaw_rad * 0.65, pitch_rad * 0.65);
+                        pose.rotation[head] = quat_mul(pose.rotation[head], q);
+                    }
+                }
+                renderer.set_model_instance(pm.instance, &model_m, true)?;
+                renderer.update_model_instance(device, pm.instance)?;
+                if let Some(anchor_node) = pm.scarf_node.or(pm.neck_node)
+                    && let Ok(world_m) = renderer.model_node_world(pm.instance, anchor_node)
+                {
+                    scarf_anchor_world = Some([world_m[12], world_m[13], world_m[14]]);
+                }
+            } else {
+                let root_m = mat4_from_trs_deg(
+                    [
+                        ch.feet_position[0],
+                        ch.feet_position[1] + bob,
+                        ch.feet_position[2],
+                    ],
+                    [0.0, yaw_deg, 0.0],
+                    [1.0, 1.0, 1.0],
+                );
+
+                // Cloak torso
+                let body_m = mat4_mul(
+                    &root_m,
+                    &mat4_from_trs_deg(
+                        [0.0, 0.96 * crouch_y, 0.0],
+                        [stride_amp * 6.0, 0.0, 0.0],
+                        [0.38, 0.62 * crouch_y, 0.26],
+                    ),
+                );
+                renderer.set_prop_instance(assets.player_body_inst, &body_m, true)?;
+
+                // Shoulders mantle + Left/Right arms + Left/Right striding legs
+                let limb_locals = [
+                    // 0: shoulder mantle
+                    mat4_from_trs_deg([0.0, 1.24 * crouch_y, 0.0], [0.0; 3], [0.54, 0.14, 0.30]),
+                    // 1: left arm
+                    mat4_from_trs_deg(
+                        [-0.28, 0.94 * crouch_y, 0.0],
+                        [swing_deg, 0.0, 6.0],
+                        [0.12, 0.48 * crouch_y, 0.12],
+                    ),
+                    // 2: right arm
+                    mat4_from_trs_deg(
+                        [0.28, 0.94 * crouch_y, 0.0],
+                        [-swing_deg, 0.0, -6.0],
+                        [0.12, 0.48 * crouch_y, 0.12],
+                    ),
+                    // 3: left leg
+                    mat4_from_trs_deg(
+                        [-0.12, 0.34 * crouch_y, 0.0],
+                        [-swing_deg * 1.15, 0.0, 0.0],
+                        [0.14, 0.66 * crouch_y, 0.15],
+                    ),
+                    // 4: right leg
+                    mat4_from_trs_deg(
+                        [0.12, 0.34 * crouch_y, 0.0],
+                        [swing_deg * 1.15, 0.0, 0.0],
+                        [0.14, 0.66 * crouch_y, 0.15],
+                    ),
+                ];
+                for (&inst, local) in assets.player_limbs.iter().zip(limb_locals.iter()) {
+                    let m = mat4_mul(&root_m, local);
+                    renderer.set_prop_instance(inst, &m, true)?;
+                }
+
+                let head_m = mat4_from_trs_deg(
+                    [
+                        ch.feet_position[0],
+                        ch.feet_position[1] + 1.54 * crouch_y + bob,
+                        ch.feet_position[2],
+                    ],
+                    [0.0, yaw_deg + gaze_yaw, 0.0],
+                    [0.21, 0.23, 0.21],
+                );
+                renderer.set_prop_instance(assets.player_head_inst, &head_m, true)?;
+            }
 
             let spring_nodes = runtime
                 .anim_graph_ref_springs()
@@ -444,25 +587,43 @@ impl StageRendererBridge {
                 if let Some(chain) = spring_nodes.first()
                     && let Some(node) = chain.nodes.get(i)
                 {
+                    let pos = if let Some(anchor) = scarf_anchor_world
+                        && let Some(first) = chain.nodes.first()
+                    {
+                        [
+                            anchor[0] + (node.position[0] - first.position[0]),
+                            anchor[1] + (node.position[1] - first.position[1]),
+                            anchor[2] + (node.position[2] - first.position[2]),
+                        ]
+                    } else {
+                        node.position
+                    };
                     let scale = (0.14 - i as f32 * 0.025).max(0.06);
                     let sm = mat4_from_trs_deg(
-                        node.position,
+                        pos,
                         [0.0, yaw_deg, 0.0],
                         [scale, scale * 0.45, scale * 1.4],
                     );
                     renderer.set_prop_instance(inst, &sm, true)?;
                 } else {
+                    let base = scarf_anchor_world.unwrap_or([
+                        ch.feet_position[0],
+                        ch.feet_position[1] + 1.35 * crouch_y + bob,
+                        ch.feet_position[2],
+                    ]);
                     let behind = [
-                        ch.feet_position[0] - ch.facing_yaw_rad.sin() * (0.22 + i as f32 * 0.16),
-                        ch.feet_position[1] + (1.35 - i as f32 * 0.16) * crouch_y + bob,
-                        ch.feet_position[2] + ch.facing_yaw_rad.cos() * (0.22 + i as f32 * 0.16),
+                        base[0] - ch.facing_yaw_rad.sin() * (0.22 + i as f32 * 0.16),
+                        base[1] - i as f32 * 0.16 * crouch_y,
+                        base[2] + ch.facing_yaw_rad.cos() * (0.22 + i as f32 * 0.16),
                     ];
                     let sm = mat4_from_trs_deg(behind, [0.0, yaw_deg, 0.0], [0.12, 0.05, 0.18]);
                     renderer.set_prop_instance(inst, &sm, true)?;
                 }
             }
         } else {
-            let zero = mat4_from_trs_deg([0.0; 3], [0.0; 3], [0.001; 3]);
+            if let Some(pm) = &self.player_model {
+                renderer.set_model_instance(pm.instance, &zero, false)?;
+            }
             renderer.set_prop_instance(assets.player_body_inst, &zero, false)?;
             for &inst in &assets.player_limbs {
                 renderer.set_prop_instance(inst, &zero, false)?;
@@ -582,6 +743,36 @@ impl StageRendererBridge {
         };
         Ok(self.last_stats)
     }
+}
+
+fn resolve_clip_index(clip_map: &BTreeMap<String, usize>, clip_name: &str) -> Option<usize> {
+    let key = clip_name.to_ascii_lowercase();
+    if let Some(&idx) = clip_map.get(&key) {
+        return Some(idx);
+    }
+    let suffix = key.rsplit('_').next().unwrap_or(&key);
+    if let Some(&idx) = clip_map.get(suffix) {
+        return Some(idx);
+    }
+    clip_map
+        .iter()
+        .find(|(name, _)| name.contains(suffix) || (suffix == "airborne" && name.contains("jump")))
+        .map(|(_, &idx)| idx)
+}
+
+fn quat_from_euler_yxz(yaw: f32, pitch: f32) -> [f32; 4] {
+    let (sy, cy) = (yaw * 0.5).sin_cos();
+    let (sp, cp) = (pitch * 0.5).sin_cos();
+    [cy * sp, sy * cp, -sy * sp, cy * cp]
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
 }
 
 fn parse_rgba(val: Option<&Value>) -> [f32; 4] {
@@ -1321,5 +1512,25 @@ mod tests {
         terrain.sculpt_brush(SculptBrush::Raise, 16.0, -16.0, 14.0, 12.0);
         let after = bake_terrain_splat_rgba(&terrain, 64);
         assert_ne!(before, after, "sculpting must update baked splatmap pixels");
+    }
+
+    #[test]
+    fn skinned_avatar_clip_resolution_and_gaze_quaternions_are_valid() {
+        let clips = BTreeMap::from([
+            ("idle_breath".to_string(), 0usize),
+            ("walk_loop".to_string(), 1usize),
+            ("run_fast".to_string(), 2usize),
+            ("jump_air".to_string(), 3usize),
+        ]);
+        assert_eq!(resolve_clip_index(&clips, "locomotion_idle"), Some(0));
+        assert_eq!(resolve_clip_index(&clips, "locomotion_walk"), Some(1));
+        assert_eq!(resolve_clip_index(&clips, "locomotion_run"), Some(2));
+        assert_eq!(resolve_clip_index(&clips, "locomotion_airborne"), Some(3));
+
+        let q = quat_from_euler_yxz(0.35, -0.15);
+        let norm = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        assert!((norm - 1.0).abs() < 1e-5, "gaze quaternion must be unit length");
+        let combined = quat_mul([0.0, 0.0, 0.0, 1.0], q);
+        assert_eq!(combined, q);
     }
 }

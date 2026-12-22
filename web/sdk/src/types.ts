@@ -1050,5 +1050,65 @@ export interface GanbateStageRuntime {
     readonly target: readonly [number, number, number];
     readonly fov_y_deg: number;
   };
+  /** Attaches a cooked multi-cell `.gbew` chunk manifest (`ganbate.world-manifest/1`) and returns initial residency diff. */
+  attachChunkManifest(
+    manifest: Record<string, unknown> | string,
+    maxResidentBytes?: number,
+  ): GanbateChunkResidencyDiff;
+  /** Reconciles the attached `.gbew` chunk loader around the active player/camera focus. */
+  reconcileChunks(): GanbateChunkResidencyDiff;
+  /** Marks a cooked `.gbew` chunk as resident in the streaming chunk loader. */
+  markChunkLoaded(
+    cx: number,
+    cz: number,
+    tier: 'active_full' | 'hlod_proxy',
+    byteLength: number,
+    payloadHashHex?: string,
+  ): { readonly ok: boolean; readonly resident_count: number; readonly resident_bytes: number };
+  /** Attaches a loaded skinned glTF/GLB model (`modelId`) to the live open-world playable character rig. */
+  attachPlayerModel(
+    modelId: number,
+    scale?: number,
+    yawOffsetDeg?: number,
+  ): { readonly instance: number; readonly attached: boolean };
+  /** Detaches any bound skinned GLB player avatar, reverting to the articulated fallback rig. */
+  detachPlayerModel(): void;
+  /** Runs the canonical 160 Hz open-world parity scenario matching native `ganbate-player --verify-parity` bit-for-bit. */
+  runParityScenario(): GanbateOpenWorldParitySummary;
   dispose(): void;
+}
+
+export interface GanbateChunkLoadRequest {
+  readonly cx: number;
+  readonly cz: number;
+  readonly tier: 'active_full' | 'hlod_proxy';
+  readonly url: string;
+  readonly byteOffset: number;
+  readonly byteLength: number;
+  readonly contentHash: string;
+  readonly distanceM: number;
+}
+
+export interface GanbateChunkResidencyDiff {
+  readonly manifest_hash: string;
+  readonly load: readonly GanbateChunkLoadRequest[];
+  readonly unload: readonly { readonly cx: number; readonly cz: number }[];
+  readonly resident_count: number;
+  readonly resident_bytes: number;
+}
+
+export interface GanbateOpenWorldParitySummary {
+  readonly total_steps: number;
+  readonly state_hash: string;
+  readonly physics_hash: string | null;
+  readonly chunk_manifest_hash: string;
+  readonly resident_chunks: number;
+  readonly resident_chunk_bytes: number;
+  readonly active_full_cells: number;
+  readonly hlod_proxy_cells: number;
+  readonly nav_waypoints: number;
+  readonly landmarks_total: number;
+  readonly physics_impacts: number;
+  readonly player_feet: readonly [number, number, number];
+  readonly camera_eye: readonly [number, number, number];
 }
