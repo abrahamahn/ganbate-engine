@@ -890,6 +890,8 @@ export interface GanbateStageGpuStats {
   readonly gpu_entities: number;
   readonly gpu_particles: number;
   readonly terrain_revision: number;
+  readonly gpu_cooked_chunks?: number;
+  readonly gpu_npc_walkers?: number;
 }
 
 export interface GanbateStageAudioOutput {
@@ -1065,6 +1067,22 @@ export interface GanbateStageRuntime {
     byteLength: number,
     payloadHashHex?: string,
   ): { readonly ok: boolean; readonly resident_count: number; readonly resident_bytes: number };
+  /** Decodes a fetched cooked `.gbew` chunk binary, verifies its hash, uploads its mesh directly to the GPU bridge, and marks it resident. */
+  uploadChunkGbew(
+    cx: number,
+    cz: number,
+    tier: 'active_full' | 'hlod_proxy',
+    bytes: ArrayBuffer | Uint8Array,
+    payloadHashHex?: string,
+  ): {
+    readonly ok: boolean;
+    readonly resident_count: number;
+    readonly resident_bytes: number;
+    readonly gpu_cooked_chunks: number;
+    readonly uploaded_meshes: number;
+  };
+  /** Spawns autonomous terrain-following GPU-skinned NPC patrol walkers on the open-world island. */
+  populateIslandNpcs(): number;
   /** Attaches a loaded skinned glTF/GLB model (`modelId`) to the live open-world playable character rig. */
   attachPlayerModel(
     modelId: number,

@@ -501,6 +501,22 @@ impl StageRuntime {
         Ok(count + ai_count)
     }
 
+    /// Populates autonomous terrain-following patrol NPC walkers on the attached island terrain.
+    pub fn populate_island_npcs(&mut self) -> Result<usize, String> {
+        let Some(terrain) = self.terrain.as_ref() else {
+            return Err("no open-world terrain attached".into());
+        };
+        let count = self.ai.populate_island_walkers(&mut self.stage, terrain);
+        self.stage.recompute_world_matrices();
+        Ok(count)
+    }
+
+    /// Evaluates current terrain-grounded poses for all autonomous NPC patrol walkers.
+    pub fn npc_walker_poses(&self) -> Vec<crate::world_ai::NpcWalkerPose> {
+        self.ai
+            .walker_poses(self.sim_time_s(), self.terrain.as_ref())
+    }
+
     /// Spawns a live 160 Hz dynamic rigid-body prop (rolling boulder or physics crate) in
     /// `ganbate-physics` and binds it to a rendered `"primitive"` entity in `StageWorld`.
     pub fn spawn_dynamic_prop(

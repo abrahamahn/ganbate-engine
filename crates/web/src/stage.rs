@@ -511,6 +511,14 @@ pub extern "C" fn ganbate_stage_sync_renderer(sync_camera: u32) -> u32 {
                 "terrain_revision".to_string(),
                 Value::Number(stats.terrain_revision as f64),
             ),
+            (
+                "gpu_cooked_chunks".to_string(),
+                Value::Number(stats.gpu_cooked_chunks as f64),
+            ),
+            (
+                "gpu_npc_walkers".to_string(),
+                Value::Number(stats.gpu_npc_walkers as f64),
+            ),
         ])))
     })())
 }
@@ -1228,6 +1236,68 @@ pub extern "C" fn ganbate_stage_mark_chunk_loaded(
         ("resident_count".into(), Value::Number(count as f64)),
         ("resident_bytes".into(), Value::Number(bytes_total as f64)),
     ])))
+}
+
+/// Decodes a fetched binary `.gbew` chunk payload, verifies its 64-bit FNV-1a integrity hash,
+/// uploads its meshes to the GPU renderer bridge (when active), and marks the chunk resident.
+///
+/// # Safety
+/// `ptr` must address `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ganbate_stage_upload_chunk_gbew(
+    cx: i32,
+    cz: i32,
+    tier_code: u32,
+    ptr: *const u8,
+    len: usize,
+    payload_hash_lo: u32,
+    payload_hash_hi: u32,
+) -> u32 {
+    let raw = unsafe { bytes(ptr, len) };
+    let tier = if tier_code == 0 {
+        CellTier::ActiveFull
+    } else {
+        CellTier::HlodProxy
+    };
+    let expected_hash = (u64::from(payload_hash_hi) << 32) | u64::from(payload_hash_lo);
+    keep_json((|| {
+        let (gpu_cooked_chunks, uploaded_meshes) =
+            crate::runtime::upload_stage_chunk_gbew(cx, cz, tier, raw, expected_hash)?;
+        let actual_hash = ganbate_engine::digest::fnv1a64(raw);
+        let (ok, count, bytes_total) = STAGE.with(|cell| {
+            let mut rt = cell.borrow_mut();
+            let ok = rt.mark_chunk_loaded(cx, cz, tier, raw.len(), actual_hash);
+            let (c, b) = rt
+                .chunk_loader()
+                .map_or((0, 0), |l| (l.resident_chunks().len(), l.resident_bytes()));
+            (ok, c, b)
+        });
+        json::to_compact(&Value::Object(BTreeMap::from([
+            ("ok".into(), Value::Bool(ok)),
+            ("resident_count".into(), Value::Number(count as f64)),
+            ("resident_bytes".into(), Value::Number(bytes_total as f64)),
+            (
+                "gpu_cooked_chunks".into(),
+                Value::Number(gpu_cooked_chunks as f64),
+            ),
+            (
+                "uploaded_meshes".into(),
+                Value::Number(uploaded_meshes as f64),
+            ),
+        ])))
+    })())
+}
+
+/// Populates autonomous terrain-following GPU-skinned NPC patrol walkers on the open-world island.
+#[unsafe(no_mangle)]
+pub extern "C" fn ganbate_stage_populate_island_npcs() -> u32 {
+    keep_json((|| {
+        let walkers = STAGE.with(|cell| cell.borrow_mut().populate_island_npcs())?;
+        json::to_compact(&Value::Object(BTreeMap::from([(
+            "walkers".into(),
+            Value::Number(walkers as f64),
+        )])))
+    })())
 }
 
 /// Attaches a loaded skinned glTF/GLB model (`modelId`) to the open-world playable character rig.

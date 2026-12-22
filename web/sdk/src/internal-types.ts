@@ -409,6 +409,16 @@ export interface GanbateWasmExports {
     payloadHashLo: number,
     payloadHashHi: number,
   ): number;
+  ganbate_stage_upload_chunk_gbew?(
+    cx: number,
+    cz: number,
+    tierCode: number,
+    ptr: number,
+    len: number,
+    payloadHashLo: number,
+    payloadHashHi: number,
+  ): number;
+  ganbate_stage_populate_island_npcs?(): number;
   ganbate_stage_attach_player_model?(
     modelId: number,
     scale: number,

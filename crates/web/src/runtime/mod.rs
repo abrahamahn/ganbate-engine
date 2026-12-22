@@ -369,6 +369,37 @@ pub(crate) fn detach_stage_player_model() -> Result<(), String> {
     })
 }
 
+/// Decodes a cooked binary `.gbew` chunk and uploads its mesh directly to [`StageRendererBridge`]
+/// (or verifies integrity + decodes cleanly in headless mode without an active GPU canvas).
+pub(crate) fn upload_stage_chunk_gbew(
+    cx: i32,
+    cz: i32,
+    tier: ganbate_runtime::streaming::CellTier,
+    bytes: &[u8],
+    expected_hash: u64,
+) -> Result<(usize, usize), String> {
+    RT.with(|cell| match cell.borrow_mut().as_mut() {
+        Some(rt) => rt.stage_bridge.upload_chunk_gbew(
+            &mut rt.device,
+            &mut rt.renderer,
+            ganbate_runtime::streaming::CellCoord { cx, cz },
+            tier,
+            bytes,
+            expected_hash,
+        ),
+        None => {
+            let actual = ganbate_engine::digest::fnv1a64(bytes);
+            if expected_hash != 0 && actual != expected_hash {
+                return Err(format!(
+                    "chunk ({cx},{cz}) integrity mismatch: expected {expected_hash:016x}, got {actual:016x}"
+                ));
+            }
+            let world = ganbate_engine::assets::cooked::decode(bytes)?;
+            Ok((0, world.meshes.len()))
+        }
+    })
+}
+
 /// Replaces the Look (the file's look block; its views, time and weather are ignored).
 ///
 /// # Safety

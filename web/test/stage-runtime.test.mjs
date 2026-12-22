@@ -549,6 +549,39 @@ test('ganbate-runtime WASM streams cooked multi-cell .gbew chunk manifests with 
   }
 });
 
+test('ganbate-runtime WASM spawns terrain-following NPC patrol walkers and verifies cooked .gbew chunks', async (t) => {
+  if (!existsSync(WASM_PATH)) {
+    t.skip(`compiled ganbate_web.wasm not found at ${WASM_PATH}`);
+    return;
+  }
+
+  const wasmBytes = readFileSync(WASM_PATH);
+  const stage = await createStageRuntime({ wasm: wasmBytes });
+  try {
+    stage.initOpenWorldIsland(33, 33, 4, 2026);
+    stage.populateIslandLandmarks();
+    const walkers = stage.populateIslandNpcs();
+    assert.equal(walkers, 3);
+    const t0 = stage.stepFixed(8, true);
+    const t1 = stage.stepFixed(80, true);
+    const scout0 = t0.entities?.find((e) => e.id === 'npc_scout_courtyard');
+    const scout1 = t1.entities?.find((e) => e.id === 'npc_scout_courtyard');
+    assert.ok(scout0 && scout1, 'NPC patrol walker entity should be present in stage snapshot');
+    const dist = Math.hypot(
+      scout1.world_pos[0] - scout0.world_pos[0],
+      scout1.world_pos[2] - scout0.world_pos[2],
+    );
+    assert.ok(dist > 0.3, `expected NPC scout to patrol smoothly across terrain, moved ${dist}`);
+
+    // Invalid .gbew bytes must fail integrity/decode cleanly without panicking.
+    assert.throws(() => {
+      stage.uploadChunkGbew(0, 0, 'active_full', new Uint8Array([1, 2, 3, 4]), 'deadbeef');
+    }, /integrity mismatch|gbew/i);
+  } finally {
+    stage.dispose();
+  }
+});
+
 test('Native x86_64 ganbate-player --verify-parity matches browser ganbate_web.wasm 64-bit state_hash bit-for-bit', async (t) => {
   if (!existsSync(WASM_PATH)) {
     t.skip(`compiled ganbate_web.wasm not found at ${WASM_PATH}`);

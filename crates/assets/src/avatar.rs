@@ -35,6 +35,22 @@ const JOINT_COUNT: usize = 16;
 /// Builds the built-in stylized GPU-skinned explorer character [`Model`] ready for
 /// `Renderer::create_model` + `StageRendererBridge::attach_player_model`.
 pub fn build_explorer_avatar_model() -> Model {
+    build_explorer_avatar_with_palette(
+        [0.14, 0.22, 0.39, 1.0],
+        [0.68, 0.49, 0.24, 1.0],
+        [0.22, 0.84, 0.96, 1.0],
+        [0.28, 0.72, 0.90],
+    )
+}
+
+/// Builds the procedural 16-joint GPU-skinned explorer [`Model`] with custom coat, accent, and
+/// visor colors so autonomous open-world NPC walkers share the exact rig with distinct silhouettes.
+pub fn build_explorer_avatar_with_palette(
+    coat_color: [f32; 4],
+    accent_color: [f32; 4],
+    visor_color: [f32; 4],
+    visor_emissive: [f32; 3],
+) -> Model {
     let nodes = build_skeleton_nodes();
     let world_pos = compute_rest_world_positions(&nodes);
 
@@ -49,10 +65,10 @@ pub fn build_explorer_avatar_model() -> Model {
     }
 
     let materials = vec![
-        // 0: Deep indigo stylized field coat & trousers
+        // 0: Stylized field coat & trousers
         Material {
             name: "explorer_coat".into(),
-            base_color: [0.14, 0.22, 0.39, 1.0],
+            base_color: coat_color,
             metallic: 0.04,
             roughness: 0.62,
             alpha_mode: AlphaMode::Opaque,
@@ -61,7 +77,7 @@ pub fn build_explorer_avatar_model() -> Model {
         // 1: Warm brass / leather pack, boots & mantle accents
         Material {
             name: "explorer_accent".into(),
-            base_color: [0.68, 0.49, 0.24, 1.0],
+            base_color: accent_color,
             metallic: 0.38,
             roughness: 0.42,
             alpha_mode: AlphaMode::Opaque,
@@ -76,11 +92,11 @@ pub fn build_explorer_avatar_model() -> Model {
             alpha_mode: AlphaMode::Opaque,
             ..Material::default()
         },
-        // 3: Luminous cyan telemetry visor & compass badge
+        // 3: Luminous telemetry visor & compass badge
         Material {
             name: "explorer_visor".into(),
-            base_color: [0.22, 0.84, 0.96, 1.0],
-            emissive: [0.28, 0.72, 0.90],
+            base_color: visor_color,
+            emissive: visor_emissive,
             metallic: 0.15,
             roughness: 0.18,
             alpha_mode: AlphaMode::Opaque,

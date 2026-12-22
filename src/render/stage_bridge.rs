@@ -49,6 +49,18 @@ struct GpuCell {
     foliage_insts: Vec<PropInstance>,
 }
 
+struct CookedGpuChunk {
+    tier: CellTier,
+    hash: u64,
+    meshes: Vec<PropMesh>,
+    insts: Vec<PropInstance>,
+}
+
+struct GpuNpcWalker {
+    instance: ModelInstance,
+    walk_clip: Option<usize>,
+}
+
 struct GpuEntity {
     kind: u8,
     mat_kind: u8,
@@ -111,6 +123,8 @@ pub struct StageGpuStats {
     pub gpu_entities: usize,
     pub gpu_particles: usize,
     pub terrain_revision: u64,
+    pub gpu_cooked_chunks: usize,
+    pub gpu_npc_walkers: usize,
 }
 
 /// Synchronizes a live [`StageRuntime`] into a [`Renderer`] every frame across Vulkan, Metal,
@@ -118,10 +132,13 @@ pub struct StageGpuStats {
 pub struct StageRendererBridge {
     assets: Option<SharedAssets>,
     cells: BTreeMap<CellCoord, GpuCell>,
+    cooked_chunks: BTreeMap<CellCoord, CookedGpuChunk>,
     entities: BTreeMap<String, GpuEntity>,
     landmark_lights: BTreeMap<String, GameLight>,
     player_model: Option<AttachedPlayerModel>,
     owned_player_model: Option<ModelId>,
+    npc_models: Vec<(ModelId, Option<usize>)>,
+    npc_walkers: BTreeMap<String, GpuNpcWalker>,
     terrain_revision: u64,
     last_stats: StageGpuStats,
 }
@@ -137,13 +154,104 @@ impl StageRendererBridge {
         Self {
             assets: None,
             cells: BTreeMap::new(),
+            cooked_chunks: BTreeMap::new(),
             entities: BTreeMap::new(),
             landmark_lights: BTreeMap::new(),
             player_model: None,
             owned_player_model: None,
+            npc_models: Vec::new(),
+            npc_walkers: BTreeMap::new(),
             terrain_revision: 0,
             last_stats: StageGpuStats::default(),
         }
+    }
+
+    /// Decodes a cooked binary `.gbew` open-world terrain chunk, verifies its 64-bit FNV-1a hash
+    /// (when `expected_hash != 0`), and uploads its meshes directly onto the active GPU renderer,
+    /// replacing any procedural fallback or prior LOD tier for `coord`.
+    pub fn upload_chunk_gbew(
+        &mut self,
+        device: &mut Device<'_>,
+        renderer: &mut Renderer,
+        coord: CellCoord,
+        tier: CellTier,
+        bytes: &[u8],
+        expected_hash: u64,
+    ) -> Result<(usize, usize)> {
+        let actual_hash = ganbate_core::digest::fnv1a64(bytes);
+        if expected_hash != 0 && actual_hash != expected_hash {
+            return Err(format!(
+                "chunk ({},{}) integrity mismatch: expected {expected_hash:016x}, got {actual_hash:016x}",
+                coord.cx, coord.cz
+            ));
+        }
+        if let Some(existing) = self.cooked_chunks.get(&coord)
+            && existing.tier == tier
+            && existing.hash == actual_hash
+        {
+            return Ok((self.cooked_chunks.len(), existing.meshes.len()));
+        }
+        let world = crate::assets::cooked::decode(bytes)?;
+        if self.assets.is_none() {
+            self.assets = Some(create_shared_assets(device, renderer, None)?);
+        }
+        let terrain_mat = self.assets.as_ref().expect("assets initialized").terrain_mat;
+        if let Some(old) = self.cooked_chunks.remove(&coord) {
+            for inst in old.insts {
+                renderer.destroy_prop_instance(inst);
+            }
+            for mesh in old.meshes {
+                renderer.destroy_prop_mesh(device, mesh);
+            }
+        }
+        let mut meshes = Vec::with_capacity(world.meshes.len());
+        let mut insts = Vec::with_capacity(world.instances.len().max(world.meshes.len()));
+        for wmesh in &world.meshes {
+            let positions: Vec<[f32; 3]> = wmesh.positions.iter().map(|p| [p.0, p.1, p.2]).collect();
+            let normals: Vec<[f32; 3]> = wmesh.normals.iter().map(|n| [n.0, n.1, n.2]).collect();
+            let prop_mesh = renderer.create_prop_mesh(
+                device,
+                &MeshData {
+                    positions: &positions,
+                    normals: &normals,
+                    uvs: &wmesh.uvs,
+                    indices: &wmesh.indices,
+                },
+            )?;
+            meshes.push(prop_mesh);
+        }
+        if world.instances.is_empty() {
+            let identity = mat4_from_trs_deg([0.0; 3], [0.0; 3], [1.0; 3]);
+            for &prop_mesh in &meshes {
+                insts.push(renderer.create_prop_instance(prop_mesh, terrain_mat, &identity)?);
+            }
+        } else {
+            for winst in &world.instances {
+                if let Some(&prop_mesh) = meshes.get(winst.mesh as usize) {
+                    insts.push(renderer.create_prop_instance(
+                        prop_mesh,
+                        terrain_mat,
+                        &winst.transform.0,
+                    )?);
+                }
+            }
+        }
+        let uploaded_meshes = meshes.len();
+        self.cooked_chunks.insert(
+            coord,
+            CookedGpuChunk {
+                tier,
+                hash: actual_hash,
+                meshes,
+                insts,
+            },
+        );
+        if let Some(cell) = self.cells.get(&coord) {
+            let identity = mat4_from_trs_deg([0.0; 3], [0.0; 3], [1.0; 3]);
+            let _ = renderer.set_prop_instance(cell.terrain_inst, &identity, false);
+        }
+        self.last_stats.gpu_cooked_chunks = self.cooked_chunks.len();
+        Ok((self.cooked_chunks.len(), uploaded_meshes))
     }
 
     pub fn stats(&self) -> StageGpuStats {
@@ -256,6 +364,23 @@ impl StageRendererBridge {
     /// Releases all GPU meshes, materials, textures, and prop instances owned by this bridge.
     pub fn destroy(&mut self, device: &mut Device<'_>, renderer: &mut Renderer) {
         self.detach_player_model(device, renderer);
+        for walker in self.npc_walkers.values() {
+            renderer.destroy_model_instance(device, walker.instance);
+        }
+        self.npc_walkers.clear();
+        for &(model_id, _) in &self.npc_models {
+            renderer.destroy_model(device, model_id);
+        }
+        self.npc_models.clear();
+        for chunk in self.cooked_chunks.values() {
+            for &inst in &chunk.insts {
+                renderer.destroy_prop_instance(inst);
+            }
+            for &mesh in &chunk.meshes {
+                renderer.destroy_prop_mesh(device, mesh);
+            }
+        }
+        self.cooked_chunks.clear();
         for light in self.landmark_lights.values().copied() {
             renderer.destroy_light(light);
         }
@@ -358,7 +483,40 @@ impl StageRendererBridge {
                 }
             }
             self.cells.clear();
+            for chunk in self.cooked_chunks.values() {
+                for &inst in &chunk.insts {
+                    renderer.destroy_prop_instance(inst);
+                }
+                for &mesh in &chunk.meshes {
+                    renderer.destroy_prop_mesh(device, mesh);
+                }
+            }
+            self.cooked_chunks.clear();
             self.terrain_revision = terrain.revision;
+        }
+
+        // 1b. Evict GPU cooked `.gbew` chunks no longer resident in `StreamingChunkLoader`.
+        if let Some(loader) = runtime.chunk_loader() {
+            let stale_chunks: Vec<CellCoord> = self
+                .cooked_chunks
+                .keys()
+                .copied()
+                .filter(|c| !loader.resident_chunks().contains_key(c))
+                .collect();
+            let identity = mat4_from_trs_deg([0.0; 3], [0.0; 3], [1.0; 3]);
+            for coord in stale_chunks {
+                if let Some(old) = self.cooked_chunks.remove(&coord) {
+                    for inst in old.insts {
+                        renderer.destroy_prop_instance(inst);
+                    }
+                    for mesh in old.meshes {
+                        renderer.destroy_prop_mesh(device, mesh);
+                    }
+                }
+                if let Some(cell) = self.cells.get(&coord) {
+                    let _ = renderer.set_prop_instance(cell.terrain_inst, &identity, true);
+                }
+            }
         }
 
         // 2. Sync WorldPartitionStreamer cells (evict stale, upload newly streamed ActiveFull/HLOD).
@@ -420,6 +578,9 @@ impl StageRendererBridge {
                 let identity = mat4_from_trs_deg([0.0; 3], [0.0; 3], [1.0; 3]);
                 let terrain_inst =
                     renderer.create_prop_instance(terrain_mesh, terrain_mat, &identity)?;
+                if self.cooked_chunks.contains_key(&coord) {
+                    renderer.set_prop_instance(terrain_inst, &identity, false)?;
+                }
 
                 let mut foliage_insts = Vec::new();
                 if cell.tier == CellTier::ActiveFull {
@@ -807,6 +968,89 @@ impl StageRendererBridge {
             }
         }
 
+        // 3c. Sync autonomous GPU-skinned NPC patrol walkers onto shared 16-joint explorer rigs.
+        let walker_poses = runtime.npc_walker_poses();
+        let mut live_walkers = BTreeSet::new();
+        if !walker_poses.is_empty() && self.npc_models.is_empty() {
+            let palettes = [
+                (
+                    [0.52, 0.16, 0.20, 1.0],
+                    [0.84, 0.68, 0.30, 1.0],
+                    [0.98, 0.72, 0.32, 1.0],
+                    [0.85, 0.52, 0.18],
+                ),
+                (
+                    [0.16, 0.38, 0.32, 1.0],
+                    [0.74, 0.62, 0.38, 1.0],
+                    [0.32, 0.94, 0.72, 1.0],
+                    [0.24, 0.78, 0.56],
+                ),
+                (
+                    [0.44, 0.30, 0.16, 1.0],
+                    [0.32, 0.44, 0.58, 1.0],
+                    [0.95, 0.84, 0.42, 1.0],
+                    [0.82, 0.64, 0.22],
+                ),
+            ];
+            for (coat, accent, visor, emissive) in palettes {
+                let model = crate::assets::avatar::build_explorer_avatar_with_palette(
+                    coat, accent, visor, emissive,
+                );
+                let walk_clip = model
+                    .clips
+                    .iter()
+                    .position(|c| c.name.eq_ignore_ascii_case("locomotion_walk"));
+                let model_id = renderer.create_model(device, model, &[])?;
+                self.npc_models.push((model_id, walk_clip));
+            }
+        }
+        for w in &walker_poses {
+            live_walkers.insert(w.id.clone());
+            let palette_idx = (w.palette as usize) % self.npc_models.len().max(1);
+            let m = mat4_from_trs_deg(
+                w.feet,
+                [0.0, w.yaw_rad.to_degrees(), 0.0],
+                [0.96, 0.96, 0.96],
+            );
+            if !self.npc_walkers.contains_key(&w.id)
+                && let Some(&(model_id, walk_clip)) = self.npc_models.get(palette_idx)
+            {
+                let instance = renderer.create_model_instance(device, model_id, &m)?;
+                self.npc_walkers.insert(
+                    w.id.clone(),
+                    GpuNpcWalker {
+                        instance,
+                        walk_clip,
+                    },
+                );
+            }
+            if let Some(gpu_w) = self.npc_walkers.get(&w.id) {
+                {
+                    let (pose, model) = renderer.model_pose_and_model(gpu_w.instance)?;
+                    *pose = Pose::rest(model);
+                    if let Some(clip_idx) = gpu_w.walk_clip
+                        && clip_idx < model.clips.len()
+                    {
+                        let dur = model.clips[clip_idx].duration.max(1e-4);
+                        pose.apply(model, clip_idx, w.walk_time_s.rem_euclid(dur), 1.0);
+                    }
+                }
+                renderer.set_model_instance(gpu_w.instance, &m, true)?;
+                renderer.update_model_instance(device, gpu_w.instance)?;
+            }
+        }
+        let stale_walkers: Vec<String> = self
+            .npc_walkers
+            .keys()
+            .filter(|id| !live_walkers.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale_walkers {
+            if let Some(old) = self.npc_walkers.remove(&id) {
+                renderer.destroy_model_instance(device, old.instance);
+            }
+        }
+
         // 4. Sync live VFX particle billboards oriented toward the active camera.
         let particles = runtime.world_particles();
         let cam_eye = report.camera.eye;
@@ -838,6 +1082,8 @@ impl StageRendererBridge {
             gpu_entities: self.entities.len(),
             gpu_particles: active_p,
             terrain_revision: self.terrain_revision,
+            gpu_cooked_chunks: self.cooked_chunks.len(),
+            gpu_npc_walkers: self.npc_walkers.len(),
         };
         Ok(self.last_stats)
     }

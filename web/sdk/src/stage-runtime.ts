@@ -69,6 +69,8 @@ export function stageCalls(
     | 'ganbate_stage_attach_chunk_manifest'
     | 'ganbate_stage_reconcile_chunks'
     | 'ganbate_stage_mark_chunk_loaded'
+    | 'ganbate_stage_upload_chunk_gbew'
+    | 'ganbate_stage_populate_island_npcs'
     | 'ganbate_stage_attach_player_model'
     | 'ganbate_stage_attach_builtin_avatar'
     | 'ganbate_stage_detach_player_model'
@@ -596,6 +598,27 @@ export function stageCalls(
         fn(cx | 0, cz | 0, tier === 'active_full' ? 0 : 1, byteLength >>> 0, lo, hi),
         'stage.markChunkLoaded',
       );
+    },
+    uploadChunkGbew(cx, cz, tier, bytes, payloadHashHex = '0') {
+      const fn = reqExport(x.ganbate_stage_upload_chunk_gbew, 'ganbate_stage_upload_chunk_gbew');
+      const raw = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      const [ptr] = scratch.place(raw);
+      const clean = payloadHashHex.replace(/^0x/i, '') || '0';
+      const v = BigInt(`0x${clean}`);
+      const lo = Number(v & 0xffff_ffffn) >>> 0;
+      const hi = Number((v >> 32n) & 0xffff_ffffn) >>> 0;
+      return readJson(
+        fn(cx | 0, cz | 0, tier === 'active_full' ? 0 : 1, ptr, raw.byteLength, lo, hi),
+        'stage.uploadChunkGbew',
+      );
+    },
+    populateIslandNpcs() {
+      const fn = reqExport(
+        x.ganbate_stage_populate_island_npcs,
+        'ganbate_stage_populate_island_npcs',
+      );
+      const res = readJson<{ readonly walkers: number }>(fn(), 'stage.populateIslandNpcs');
+      return res.walkers;
     },
     attachPlayerModel(modelId, scale = 1, yawOffsetDeg = 0) {
       const fn = reqExport(
