@@ -195,7 +195,11 @@ impl StageRendererBridge {
         if self.assets.is_none() {
             self.assets = Some(create_shared_assets(device, renderer, None)?);
         }
-        let terrain_mat = self.assets.as_ref().expect("assets initialized").terrain_mat;
+        let terrain_mat = self
+            .assets
+            .as_ref()
+            .expect("assets initialized")
+            .terrain_mat;
         if let Some(old) = self.cooked_chunks.remove(&coord) {
             for inst in old.insts {
                 renderer.destroy_prop_instance(inst);
@@ -207,7 +211,8 @@ impl StageRendererBridge {
         let mut meshes = Vec::with_capacity(world.meshes.len());
         let mut insts = Vec::with_capacity(world.instances.len().max(world.meshes.len()));
         for wmesh in &world.meshes {
-            let positions: Vec<[f32; 3]> = wmesh.positions.iter().map(|p| [p.0, p.1, p.2]).collect();
+            let positions: Vec<[f32; 3]> =
+                wmesh.positions.iter().map(|p| [p.0, p.1, p.2]).collect();
             let normals: Vec<[f32; 3]> = wmesh.normals.iter().map(|n| [n.0, n.1, n.2]).collect();
             let prop_mesh = renderer.create_prop_mesh(
                 device,
@@ -842,10 +847,7 @@ impl StageRendererBridge {
         // 3b. Sync StageWorld `"primitive"` entities (architectural prefabs, dynamic 160 Hz rigid
         //     bodies, sequencer-animated stage props) with batched shared materials & tinting,
         //     plus dynamic tiled point lights on emissive shrine/lantern/beacon entities.
-        let hours = report
-            .env
-            .as_ref()
-            .map_or(16.5, |e| e.time_of_day_hours);
+        let hours = report.env.as_ref().map_or(16.5, |e| e.time_of_day_hours);
         let dusk_factor = dusk_lantern_factor(hours);
         let mut live_ent_ids = BTreeSet::new();
         let mut live_light_ids = BTreeSet::new();
@@ -922,11 +924,7 @@ impl StageRendererBridge {
                 let desc = LightDesc {
                     position: pos,
                     range: if is_guide { 7.5 } else { 15.0 },
-                    color: [
-                        tint[0].max(0.25),
-                        tint[1].max(0.22),
-                        tint[2].max(0.14),
-                    ],
+                    color: [tint[0].max(0.25), tint[1].max(0.22), tint[2].max(0.14)],
                     intensity: if is_guide {
                         1.8 + dusk_factor * 2.2
                     } else {
@@ -1584,7 +1582,10 @@ mod tests {
 
         let q = quat_from_euler_yxz(0.35, -0.15);
         let norm = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-        assert!((norm - 1.0).abs() < 1e-5, "gaze quaternion must be unit length");
+        assert!(
+            (norm - 1.0).abs() < 1e-5,
+            "gaze quaternion must be unit length"
+        );
         let combined = quat_mul([0.0, 0.0, 0.0, 1.0], q);
         assert_eq!(combined, q);
         assert!(dusk_lantern_factor(21.0) > 0.95);

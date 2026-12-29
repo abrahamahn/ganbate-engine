@@ -1148,8 +1148,16 @@ pub unsafe extern "C" fn ganbate_stage_eval_camera_path(
                 .and_then(|v| v.float().ok())
                 .unwrap_or(46.0);
             stops.push(CameraFlightStop {
-                eye: [eye_arr[0].float()?, eye_arr[1].float()?, eye_arr[2].float()?],
-                target: [tgt_arr[0].float()?, tgt_arr[1].float()?, tgt_arr[2].float()?],
+                eye: [
+                    eye_arr[0].float()?,
+                    eye_arr[1].float()?,
+                    eye_arr[2].float()?,
+                ],
+                target: [
+                    tgt_arr[0].float()?,
+                    tgt_arr[1].float()?,
+                    tgt_arr[2].float()?,
+                ],
                 fov_y_deg: fov,
             });
         }
@@ -1158,7 +1166,12 @@ pub unsafe extern "C" fn ganbate_stage_eval_camera_path(
         json::to_compact(&Value::Object(BTreeMap::from([
             (
                 "eye".into(),
-                Value::Array(cam.eye.into_iter().map(|v| Value::Number(f64::from(v))).collect()),
+                Value::Array(
+                    cam.eye
+                        .into_iter()
+                        .map(|v| Value::Number(f64::from(v)))
+                        .collect(),
+                ),
             ),
             (
                 "target".into(),

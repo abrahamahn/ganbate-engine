@@ -469,7 +469,10 @@ fn cook_open_world_chunks(out_dir: &Path) -> Result<(), Box<dyn std::error::Erro
     let verified = WorldChunkManifest::from_json_bytes(manifest_json.as_bytes())?;
     manifest.manifest_hash = verified.manifest_hash;
     let final_json = json::to_compact(&manifest.to_json())?;
-    ganbate_engine::assets::write_asset(&out_dir.join("world-manifest.json"), final_json.as_bytes())?;
+    ganbate_engine::assets::write_asset(
+        &out_dir.join("world-manifest.json"),
+        final_json.as_bytes(),
+    )?;
     println!(
         "cooked {} cells (50 .gbew files, {} KiB total) | manifest hash {:016x} -> {}",
         manifest.chunks.len(),

@@ -277,8 +277,14 @@ pub fn interpolate_camera_path(
         eye: catmull_rom3(p0.eye, p1.eye, p2.eye, p3.eye, local_t),
         target: catmull_rom3(p0.target, p1.target, p2.target, p3.target, local_t),
         up: [0.0, 1.0, 0.0],
-        fov_y_deg: catmull_rom(p0.fov_y_deg, p1.fov_y_deg, p2.fov_y_deg, p3.fov_y_deg, local_t)
-            .clamp(15.0, 110.0),
+        fov_y_deg: catmull_rom(
+            p0.fov_y_deg,
+            p1.fov_y_deg,
+            p2.fov_y_deg,
+            p3.fov_y_deg,
+            local_t,
+        )
+        .clamp(15.0, 110.0),
         aspect: safe_aspect,
         near: 0.1,
         far: 800.0,

@@ -989,7 +989,10 @@ fn cooked_chunk_manifest_hysteresis_priority_eviction_and_parity_are_determinist
         .iter()
         .rposition(|r| r.tier == CellTier::ActiveFull);
     if let (Some(a), Some(h)) = (last_active, first_hlod) {
-        assert!(a < h, "all ActiveFull chunks must be prioritized before HlodProxy chunks");
+        assert!(
+            a < h,
+            "all ActiveFull chunks must be prioritized before HlodProxy chunks"
+        );
     }
 
     // Mark a boundary chunk resident as ActiveFull and verify LOD hysteresis prevents thrashing

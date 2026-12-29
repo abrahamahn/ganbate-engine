@@ -689,7 +689,10 @@ impl WorldChunkManifest {
         Value::Object(BTreeMap::from([
             ("schema".into(), Value::String(self.schema.clone())),
             ("worldId".into(), Value::String(self.world_id.clone())),
-            ("cellSizeM".into(), Value::Number(f64::from(self.cell_size_m))),
+            (
+                "cellSizeM".into(),
+                Value::Number(f64::from(self.cell_size_m)),
+            ),
             (
                 "activeRadiusM".into(),
                 Value::Number(f64::from(self.active_radius_m)),

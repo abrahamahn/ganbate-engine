@@ -253,7 +253,12 @@ pub fn build_explorer_avatar_with_palette(
 
     let mesh = Mesh {
         name: "ExplorerAvatar".into(),
-        primitives: vec![coat.finish(), accent.finish(), ceramic.finish(), visor.finish()],
+        primitives: vec![
+            coat.finish(),
+            accent.finish(),
+            ceramic.finish(),
+            visor.finish(),
+        ],
         weights: Vec::new(),
         target_names: Vec::new(),
     };
@@ -354,24 +359,14 @@ fn build_skeleton_nodes() -> Vec<Node> {
             vec![NODE_SHIN_L],
             [-0.11, -0.04, 0.0],
         ),
-        node(
-            "shin_l",
-            Some(NODE_THIGH_L),
-            vec![],
-            [0.0, -0.42, 0.0],
-        ),
+        node("shin_l", Some(NODE_THIGH_L), vec![], [0.0, -0.42, 0.0]),
         node(
             "thigh_r",
             Some(NODE_PELVIS),
             vec![NODE_SHIN_R],
             [0.11, -0.04, 0.0],
         ),
-        node(
-            "shin_r",
-            Some(NODE_THIGH_R),
-            vec![],
-            [0.0, -0.42, 0.0],
-        ),
+        node("shin_r", Some(NODE_THIGH_R), vec![], [0.0, -0.42, 0.0]),
         Node {
             name: "explorer_mesh".into(),
             parent: None,
@@ -716,7 +711,11 @@ fn build_idle_clip() -> Clip {
                 d,
                 &[[0.0, 0.94, 0.0], [0.0, 0.952, 0.0], [0.0, 0.94, 0.0]],
             ),
-            rot_channel(NODE_SPINE_03, d, &[[0.0, 0.0, 0.0], [-2.5, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+            rot_channel(
+                NODE_SPINE_03,
+                d,
+                &[[0.0, 0.0, 0.0], [-2.5, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            ),
             rot_channel(
                 NODE_UPPER_ARM_L,
                 d,
@@ -727,8 +726,16 @@ fn build_idle_clip() -> Clip {
                 d,
                 &[[-2.0, 0.0, -5.0], [2.0, 0.0, -7.5], [-2.0, 0.0, -5.0]],
             ),
-            rot_channel(NODE_FOREARM_L, d, &[[-10.0, 0.0, 0.0], [-14.0, 0.0, 0.0], [-10.0, 0.0, 0.0]]),
-            rot_channel(NODE_FOREARM_R, d, &[[-10.0, 0.0, 0.0], [-14.0, 0.0, 0.0], [-10.0, 0.0, 0.0]]),
+            rot_channel(
+                NODE_FOREARM_L,
+                d,
+                &[[-10.0, 0.0, 0.0], [-14.0, 0.0, 0.0], [-10.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_FOREARM_R,
+                d,
+                &[[-10.0, 0.0, 0.0], [-14.0, 0.0, 0.0], [-10.0, 0.0, 0.0]],
+            ),
         ],
     }
 }
@@ -819,7 +826,13 @@ fn build_walk_clip() -> Clip {
             rot_channel(
                 NODE_FOREARM_L,
                 d,
-                &[[-18.0, 0.0, 0.0], [-28.0, 0.0, 0.0], [-36.0, 0.0, 0.0], [-24.0, 0.0, 0.0], [-18.0, 0.0, 0.0]],
+                &[
+                    [-18.0, 0.0, 0.0],
+                    [-28.0, 0.0, 0.0],
+                    [-36.0, 0.0, 0.0],
+                    [-24.0, 0.0, 0.0],
+                    [-18.0, 0.0, 0.0],
+                ],
             ),
             rot_channel(
                 NODE_UPPER_ARM_R,
@@ -835,7 +848,13 @@ fn build_walk_clip() -> Clip {
             rot_channel(
                 NODE_FOREARM_R,
                 d,
-                &[[-36.0, 0.0, 0.0], [-24.0, 0.0, 0.0], [-18.0, 0.0, 0.0], [-28.0, 0.0, 0.0], [-36.0, 0.0, 0.0]],
+                &[
+                    [-36.0, 0.0, 0.0],
+                    [-24.0, 0.0, 0.0],
+                    [-18.0, 0.0, 0.0],
+                    [-28.0, 0.0, 0.0],
+                    [-36.0, 0.0, 0.0],
+                ],
             ),
         ],
     }
@@ -927,7 +946,13 @@ fn build_run_clip() -> Clip {
             rot_channel(
                 NODE_FOREARM_L,
                 d,
-                &[[-55.0, 0.0, 0.0], [-72.0, 0.0, 0.0], [-82.0, 0.0, 0.0], [-65.0, 0.0, 0.0], [-55.0, 0.0, 0.0]],
+                &[
+                    [-55.0, 0.0, 0.0],
+                    [-72.0, 0.0, 0.0],
+                    [-82.0, 0.0, 0.0],
+                    [-65.0, 0.0, 0.0],
+                    [-55.0, 0.0, 0.0],
+                ],
             ),
             rot_channel(
                 NODE_UPPER_ARM_R,
@@ -943,7 +968,13 @@ fn build_run_clip() -> Clip {
             rot_channel(
                 NODE_FOREARM_R,
                 d,
-                &[[-82.0, 0.0, 0.0], [-65.0, 0.0, 0.0], [-55.0, 0.0, 0.0], [-72.0, 0.0, 0.0], [-82.0, 0.0, 0.0]],
+                &[
+                    [-82.0, 0.0, 0.0],
+                    [-65.0, 0.0, 0.0],
+                    [-55.0, 0.0, 0.0],
+                    [-72.0, 0.0, 0.0],
+                    [-82.0, 0.0, 0.0],
+                ],
             ),
         ],
     }
@@ -960,13 +991,45 @@ fn build_crouch_clip() -> Clip {
                 d,
                 &[[0.0, 0.68, 0.0], [0.0, 0.695, 0.0], [0.0, 0.68, 0.0]],
             ),
-            rot_channel(NODE_SPINE_01, d, &[[18.0, 0.0, 0.0], [16.0, 0.0, 0.0], [18.0, 0.0, 0.0]]),
-            rot_channel(NODE_THIGH_L, d, &[[-46.0, 0.0, 0.0], [-44.0, 0.0, 0.0], [-46.0, 0.0, 0.0]]),
-            rot_channel(NODE_SHIN_L, d, &[[68.0, 0.0, 0.0], [66.0, 0.0, 0.0], [68.0, 0.0, 0.0]]),
-            rot_channel(NODE_THIGH_R, d, &[[-46.0, 0.0, 0.0], [-44.0, 0.0, 0.0], [-46.0, 0.0, 0.0]]),
-            rot_channel(NODE_SHIN_R, d, &[[68.0, 0.0, 0.0], [66.0, 0.0, 0.0], [68.0, 0.0, 0.0]]),
-            rot_channel(NODE_UPPER_ARM_L, d, &[[-14.0, 0.0, 12.0], [-12.0, 0.0, 14.0], [-14.0, 0.0, 12.0]]),
-            rot_channel(NODE_UPPER_ARM_R, d, &[[-14.0, 0.0, -12.0], [-12.0, 0.0, -14.0], [-14.0, 0.0, -12.0]]),
+            rot_channel(
+                NODE_SPINE_01,
+                d,
+                &[[18.0, 0.0, 0.0], [16.0, 0.0, 0.0], [18.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_THIGH_L,
+                d,
+                &[[-46.0, 0.0, 0.0], [-44.0, 0.0, 0.0], [-46.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_SHIN_L,
+                d,
+                &[[68.0, 0.0, 0.0], [66.0, 0.0, 0.0], [68.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_THIGH_R,
+                d,
+                &[[-46.0, 0.0, 0.0], [-44.0, 0.0, 0.0], [-46.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_SHIN_R,
+                d,
+                &[[68.0, 0.0, 0.0], [66.0, 0.0, 0.0], [68.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_UPPER_ARM_L,
+                d,
+                &[[-14.0, 0.0, 12.0], [-12.0, 0.0, 14.0], [-14.0, 0.0, 12.0]],
+            ),
+            rot_channel(
+                NODE_UPPER_ARM_R,
+                d,
+                &[
+                    [-14.0, 0.0, -12.0],
+                    [-12.0, 0.0, -14.0],
+                    [-14.0, 0.0, -12.0],
+                ],
+            ),
         ],
     }
 }
@@ -982,13 +1045,45 @@ fn build_airborne_clip() -> Clip {
                 d,
                 &[[0.0, 0.98, 0.0], [0.0, 1.02, 0.0], [0.0, 0.98, 0.0]],
             ),
-            rot_channel(NODE_SPINE_01, d, &[[8.0, 0.0, 0.0], [12.0, 0.0, 0.0], [8.0, 0.0, 0.0]]),
-            rot_channel(NODE_THIGH_L, d, &[[-38.0, 0.0, 0.0], [-44.0, 0.0, 0.0], [-38.0, 0.0, 0.0]]),
-            rot_channel(NODE_SHIN_L, d, &[[56.0, 0.0, 0.0], [64.0, 0.0, 0.0], [56.0, 0.0, 0.0]]),
-            rot_channel(NODE_THIGH_R, d, &[[-18.0, 0.0, 0.0], [-24.0, 0.0, 0.0], [-18.0, 0.0, 0.0]]),
-            rot_channel(NODE_SHIN_R, d, &[[32.0, 0.0, 0.0], [40.0, 0.0, 0.0], [32.0, 0.0, 0.0]]),
-            rot_channel(NODE_UPPER_ARM_L, d, &[[-24.0, 0.0, 32.0], [-30.0, 0.0, 38.0], [-24.0, 0.0, 32.0]]),
-            rot_channel(NODE_UPPER_ARM_R, d, &[[-24.0, 0.0, -32.0], [-30.0, 0.0, -38.0], [-24.0, 0.0, -32.0]]),
+            rot_channel(
+                NODE_SPINE_01,
+                d,
+                &[[8.0, 0.0, 0.0], [12.0, 0.0, 0.0], [8.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_THIGH_L,
+                d,
+                &[[-38.0, 0.0, 0.0], [-44.0, 0.0, 0.0], [-38.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_SHIN_L,
+                d,
+                &[[56.0, 0.0, 0.0], [64.0, 0.0, 0.0], [56.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_THIGH_R,
+                d,
+                &[[-18.0, 0.0, 0.0], [-24.0, 0.0, 0.0], [-18.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_SHIN_R,
+                d,
+                &[[32.0, 0.0, 0.0], [40.0, 0.0, 0.0], [32.0, 0.0, 0.0]],
+            ),
+            rot_channel(
+                NODE_UPPER_ARM_L,
+                d,
+                &[[-24.0, 0.0, 32.0], [-30.0, 0.0, 38.0], [-24.0, 0.0, 32.0]],
+            ),
+            rot_channel(
+                NODE_UPPER_ARM_R,
+                d,
+                &[
+                    [-24.0, 0.0, -32.0],
+                    [-30.0, 0.0, -38.0],
+                    [-24.0, 0.0, -32.0],
+                ],
+            ),
         ],
     }
 }
@@ -1018,7 +1113,10 @@ mod tests {
         let mesh = &model.meshes[0];
         assert_eq!(mesh.primitives.len(), 4);
         let total_verts: usize = mesh.primitives.iter().map(|p| p.positions.len()).sum();
-        assert!(total_verts > 800, "expected detailed avatar mesh, got {total_verts} verts");
+        assert!(
+            total_verts > 800,
+            "expected detailed avatar mesh, got {total_verts} verts"
+        );
         for prim in &mesh.primitives {
             assert_eq!(prim.positions.len(), prim.normals.len());
             assert_eq!(prim.positions.len(), prim.uvs.len());
@@ -1026,7 +1124,10 @@ mod tests {
             assert_eq!(prim.positions.len(), prim.weights.len());
             for w in &prim.weights {
                 let s = w[0] + w[1] + w[2] + w[3];
-                assert!((s - 1.0).abs() < 1e-4, "skin weights must sum to 1, got {s}");
+                assert!(
+                    (s - 1.0).abs() < 1e-4,
+                    "skin weights must sum to 1, got {s}"
+                );
             }
             for &idx in &prim.indices {
                 assert!((idx as usize) < prim.positions.len());

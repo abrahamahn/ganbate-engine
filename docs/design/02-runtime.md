@@ -154,7 +154,7 @@ Look files, with props, overlays, prop shaders and game lights for game-drawn co
 
 | Platform | Status | Evidence | Next step | Priority |
 | --- | --- | --- | --- | --- |
-| Web (WebGPU, WebGL 2) | partial | `crates/web`, `web/sdk/ganbate.js`; headless Chromium only | Real devices: iPhone Safari 26, Android Chrome, desktop browsers; device loss; frame traces | P0 |
+| Web (WebGPU, WebGL 2) | partial | `crates/web`, `web/sdk/src/` (`web/dist/ganbate.js`); headless Chromium only | Real devices: iPhone Safari 26, Android Chrome, desktop browsers; device loss; frame traces | P0 |
 | Linux (Vulkan, X11) | partial | presented under Xvfb on lavapipe | A hardware GPU run; Wayland | P1 |
 | Windows (Vulkan, Win32) | partial | cross-built; Wine only | A native hardware run; D3D12 is a separate decision | P1 |
 | macOS (Metal, AppKit) | partial | compiled, never run | First hardware run | P1 |

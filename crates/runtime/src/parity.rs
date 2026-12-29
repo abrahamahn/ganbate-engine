@@ -192,9 +192,8 @@ pub fn run_canonical_open_world_parity_scenario() -> Result<CanonicalParitySumma
     let _ = stage.start_landmark_camera_tour(6.0)?;
     let final_report = stage.step_fixed(32);
 
-    let (manifest_hash, resident_chunks, resident_chunk_bytes) = stage
-        .chunk_loader()
-        .map_or((0, 0, 0), |l| {
+    let (manifest_hash, resident_chunks, resident_chunk_bytes) =
+        stage.chunk_loader().map_or((0, 0, 0), |l| {
             (
                 l.manifest().manifest_hash,
                 l.resident_chunks().len(),
@@ -217,9 +216,7 @@ pub fn run_canonical_open_world_parity_scenario() -> Result<CanonicalParitySumma
         nav_waypoints: nav.waypoints.len(),
         landmarks_total: final_report.landmarks.as_ref().map_or(0, |l| l.total),
         physics_impacts: final_report.physics_impacts,
-        player_feet: final_report
-            .character
-            .map_or([0.0; 3], |c| c.feet_position),
+        player_feet: final_report.character.map_or([0.0; 3], |c| c.feet_position),
         camera_eye: final_report.camera.eye,
     })
 }

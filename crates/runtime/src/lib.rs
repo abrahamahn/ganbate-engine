@@ -913,7 +913,9 @@ impl StageRuntime {
 
     /// Whether a cinematic camera flight is currently driving the active camera.
     pub fn is_camera_flight_active(&self) -> bool {
-        self.camera_flight.as_ref().is_some_and(|f| !f.is_finished())
+        self.camera_flight
+            .as_ref()
+            .is_some_and(|f| !f.is_finished())
     }
 
     pub fn set_action(&mut self, action: Action, pressed: bool) {

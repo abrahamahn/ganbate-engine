@@ -55,7 +55,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if open_world_mode {
-        return open_world::run(look_path.as_deref(), player_glb.as_deref(), limit, high, size);
+        return open_world::run(
+            look_path.as_deref(),
+            player_glb.as_deref(),
+            limit,
+            high,
+            size,
+        );
     }
     if let Some(p) = &scene_path {
         let world = load_world(Path::new(p))?;

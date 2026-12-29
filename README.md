@@ -75,7 +75,7 @@ cargo run --locked --offline --release --bin ganbate-build -- model character.gl
 
 ## 3. Run in a Browser (WebGPU & WebGL 2)
 
-`crates/web` (`ganbate_web.wasm`) links **both** WebGPU (Chrome/Edge 113+, Safari 26 on macOS/iPhone/iPad) and WebGL 2 (older iOS, Android GPUs without WebGPU, Linux Firefox/Chrome) with zero third-party Cargo crates. `web/sdk/ganbate.js` selects WebGPU automatically (`?api=webgl2` forces WebGL 2; `?api=webgpu` disables fallback), and `web/player/` provides a standalone React 19 + TypeScript + Vite scene viewer and GPU self-test launcher.
+`crates/web` (`ganbate_web.wasm`) links **both** WebGPU (Chrome/Edge 113+, Safari 26 on macOS/iPhone/iPad) and WebGL 2 (older iOS, Android GPUs without WebGPU, Linux Firefox/Chrome) with zero third-party Cargo crates. The modular TypeScript SDK in `web/sdk/src/` (bundled to `web/dist/ganbate.js`) selects WebGPU automatically (`?api=webgl2` forces WebGL 2; `?api=webgpu` disables fallback), and `web/player/` provides a standalone React 19 + TypeScript + Vite scene viewer and GPU self-test launcher.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -99,7 +99,7 @@ URL parameters: `scene`, `look`, `view=NAME`, `time=HOURS`, `weather=PRESET`, `s
 
 ### Library Mode: Driving the Engine from TypeScript / JavaScript
 
-Games with their own UI import `createEngine` (`web/sdk/ganbate.d.ts` ships full TypeScript declarations):
+Games with their own UI import `createEngine` (built from `web/sdk/src/` into `web/dist/ganbate.js` with full TypeScript declarations in `web/dist/ganbate.d.ts`):
 
 ```js
 import { createEngine } from './ganbate.js';

@@ -100,9 +100,7 @@ impl WorldEnvironment {
     /// Verlet cloth/scarf and foliage coupling.
     pub fn wind_acceleration(&self, sim_time_s: f32) -> Vec3 {
         let base = self.wind_speed_ms();
-        let gust = 1.0
-            + 0.28 * (sim_time_s * 1.15).sin()
-            + 0.14 * (sim_time_s * 2.73 + 0.8).cos();
+        let gust = 1.0 + 0.28 * (sim_time_s * 1.15).sin() + 0.14 * (sim_time_s * 2.73 + 0.8).cos();
         let mag = base * gust;
         // Predominantly coastal breeze from SW (+X, -Z) with subtle vertical turbulence.
         let dir_angle = 0.42 + 0.18 * (sim_time_s * 0.37).sin();
